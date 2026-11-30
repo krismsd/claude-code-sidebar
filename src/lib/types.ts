@@ -47,6 +47,8 @@ export interface Session {
   distro: string | null;
   /** tmux session it runs in ("cc-<tag>"), when hosted in tmux. */
   tmux: string | null;
+  /** The name other sessions message it by (SendMessage); null when not known. */
+  peer_name: string | null;
   /** For a tmux session: a terminal shows it (null until checked). */
   attached: boolean | null;
   /** The Claude Code version its process runs (null until checked). */

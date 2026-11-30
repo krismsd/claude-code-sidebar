@@ -22,7 +22,7 @@ interface Props {
   onMessage: (msg: string) => void;
 }
 
-/** Right-click menu for a session: rename, copy its ID, show or hide it, remove it (asking
+/** Right-click menu for a session: rename, copy its message name or ID, show or hide it, remove it (asking
  * first if that ends work in progress), force-end a stuck one, delete a removed one. */
 export function SessionMenu({
   session: s,
@@ -43,6 +43,15 @@ export function SessionMenu({
   const closed = s.status === "closed";
   const running = !closed;
   const removed = s.removed === true;
+  // Only a running process has one: a resumed session gets a fresh name.
+  const peer = running ? s.peer_name : null;
+  const copy = (text: string) => {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => onMessage(`Copied ${text}`))
+      .catch((e) => onMessage(String(e)));
+    onClose();
+  };
   // Removing a running session ends it: say what that stops, and ask first.
   const tasks = s.background.length;
   const busy = !running
@@ -112,14 +121,17 @@ export function SessionMenu({
               Open in Windows Terminal
             </button>
           )}
+          {peer && (
+            <button
+              title="The name other Claude Code sessions use to send it a message"
+              onClick={() => copy(peer)}
+            >
+              Copy message name
+            </button>
+          )}
           <button
-            onClick={() => {
-              navigator.clipboard
-                .writeText(s.session_id)
-                .then(() => onMessage(`Copied ${s.session_id}`))
-                .catch((e) => onMessage(String(e)));
-              onClose();
-            }}
+            title="For claude --resume, or to find its transcript"
+            onClick={() => copy(s.session_id)}
           >
             Copy session ID
           </button>

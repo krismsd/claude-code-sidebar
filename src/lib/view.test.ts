@@ -71,6 +71,7 @@ function session(over: Partial<Session> = {}): Session {
     background_running: 0,
     background: [],
     tmux: null,
+    peer_name: null,
     attached: null,
     version: null,
     update: null,

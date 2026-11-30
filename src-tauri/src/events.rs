@@ -14,11 +14,14 @@ pub struct HookMeta {
     pub internal: bool,
     /// tmux session hosting this Claude Code ("cc-<tag>"), when it runs in tmux.
     pub tmux: Option<String>,
+    /// The name other sessions message it by (`SendMessage`), from Claude Code's registry.
+    pub peer: Option<String>,
 }
 
 impl HookMeta {
     /// Build from request headers (`X-CC-Tag`, `X-CC-Pid`, `X-WT-Session`, `X-WSL-Distro`,
-    /// `X-CC-Internal`); `get` looks a header up case-insensitively. Empty values count as absent.
+    /// `X-CC-Internal`, `X-CC-Tmux`, `X-CC-Peer`); `get` looks a header up case-insensitively.
+    /// Empty values count as absent.
     pub fn from_headers(get: impl Fn(&str) -> Option<String>) -> HookMeta {
         let val = |k: &str| {
             get(k)
@@ -32,6 +35,7 @@ impl HookMeta {
             distro: val("x-wsl-distro"),
             internal: val("x-cc-internal").is_some_and(|v| v == "1"),
             tmux: val("x-cc-tmux"),
+            peer: val("x-cc-peer"),
         }
     }
 }

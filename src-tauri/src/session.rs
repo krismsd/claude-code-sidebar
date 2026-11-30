@@ -321,6 +321,9 @@ pub struct Session {
     /// tmux session it runs in ("cc-<tag>"): closing its terminal only detaches.
     #[serde(default)]
     pub tmux: Option<String>,
+    /// The name other sessions message it by (`SendMessage`); a new process may get a new one.
+    #[serde(default)]
+    pub peer_name: Option<String>,
     /// For a tmux session: whether any terminal shows it (None until checked).
     #[serde(default)]
     pub attached: Option<bool>,
@@ -492,6 +495,7 @@ impl Session {
             wt_session: None,
             distro: None,
             tmux: None,
+            peer_name: None,
             attached: None,
             version: None,
             update: None,
@@ -776,6 +780,7 @@ impl Session {
             self.set_pid(m.pid);
             self.wt_session = m.wt_session.clone();
             self.tmux = m.tmux.clone();
+            self.peer_name = m.peer.clone();
         } else {
             if m.tmux.is_some() {
                 self.tmux = m.tmux.clone();
@@ -788,6 +793,9 @@ impl Session {
             }
             if m.wt_session.is_some() {
                 self.wt_session = m.wt_session.clone();
+            }
+            if m.peer.is_some() {
+                self.peer_name = m.peer.clone();
             }
         }
         if m.distro.is_some() {

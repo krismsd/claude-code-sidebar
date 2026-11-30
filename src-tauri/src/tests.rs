@@ -797,6 +797,48 @@ fn resuming_with_claudes_takes_the_new_identity() {
     );
 }
 
+#[test]
+fn peer_name_follows_the_process() {
+    let mut st = Store::default();
+    let start = |name: &str| {
+        fx_with(
+            "SessionStart",
+            serde_json::json!({"session_id": "a", "_headers": {"x-cc-peer": name}}),
+        )
+    };
+    st.apply(&start("app-0b"), 0);
+    assert_eq!(st.get("a").unwrap().peer_name.as_deref(), Some("app-0b"));
+    // Events without the header (an older cc-hook) keep it; one with it updates it.
+    st.apply(
+        &fx_with(
+            "Stop",
+            serde_json::json!({"session_id": "a", "_headers": {}}),
+        ),
+        1_000,
+    );
+    assert_eq!(st.get("a").unwrap().peer_name.as_deref(), Some("app-0b"));
+    st.apply(
+        &fx_with(
+            "Stop",
+            serde_json::json!({"session_id": "a", "_headers": {"x-cc-peer": "app-renamed"}}),
+        ),
+        2_000,
+    );
+    assert_eq!(
+        st.get("a").unwrap().peer_name.as_deref(),
+        Some("app-renamed")
+    );
+    // A new process (resume) starts without one until its registry entry is read.
+    st.apply(
+        &fx_with(
+            "SessionStart",
+            serde_json::json!({"session_id": "a", "source": "resume", "_headers": {}}),
+        ),
+        3_000,
+    );
+    assert_eq!(st.get("a").unwrap().peer_name, None);
+}
+
 fn with_project(st: &mut Store, id: &str, root: &str, now: u64) {
     st.apply(
         &fx_with("SessionStart", serde_json::json!({"session_id": id})),

@@ -34,6 +34,14 @@ fi
 case "${CC_SIDEBAR_HOST:-}" in tmux | terminal | window | none) unset CC_SIDEBAR_HOST ;; esac
 host="${CC_SIDEBAR_HOST:-$(ip route show default 2>/dev/null | awk '{print $3; exit}')}"
 [ -n "$host" ] || exit 0
+# The claude process this hook runs under: our parent, or its parent when a shell sits between.
+claude=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')
+[ "$(ps -o comm= -p "$PPID" 2>/dev/null)" = claude ] && claude=$PPID
+# The name other sessions message it by (SendMessage), from Claude Code's session registry.
+peer=
+reg="$HOME/.claude/sessions/$claude.json"
+[ -n "$claude" ] && [ -f "$reg" ] &&
+  peer=$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' "$reg" 2>/dev/null | head -n 1)
 send() {
   curl -s --fail --connect-timeout 0.3 --max-time "$1" \
     -H 'Content-Type: application/json' \
@@ -43,13 +51,14 @@ send() {
     -H "X-WT-Session: ${WT_SESSION:-}" \
     -H "X-CC-Internal: ${CC_SIDEBAR_INTERNAL:-}" \
     -H "X-WSL-Distro: ${WSL_DISTRO_NAME:-}" \
+    -H "X-CC-Peer: ${peer:-}" \
     --data-binary @- "http://$host:$port/hook"
 }
 # Send again every 2 s for 45 s, detached (so neither this hook nor an exiting Claude Code
 # waits for it), until the app answers.
 retry_later() {
   export -f send
-  export payload host port
+  export payload host port peer
   setsid -f bash -c 'for _ in $(seq 22); do
       sleep 2
       printf "%s" "$payload" | send 3 >/dev/null && exit 0
@@ -62,8 +71,6 @@ case "$payload" in
   # The app holds this request so its card can answer it. A terminal "No" kills this hook
   # (the dropped connection tells the app), but a terminal "Yes" doesn't: watch for the tool's
   # process to start and tell the app, or the card says "needs permission" while it runs.
-  claude=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')
-  [ "$(ps -o comm= -p "$PPID" 2>/dev/null)" = claude ] && claude=$PPID
   before=$(tool_procs "$claude")
   tmp=$(mktemp)
   printf '%s' "$payload" | send "$max" >"$tmp" &

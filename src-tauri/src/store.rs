@@ -54,12 +54,6 @@ impl Store {
         {
             return false;
         }
-        // `/clear` ends this session and starts a new one: drop the old card.
-        if let Event::SessionEnd { reason } = &hook.event
-            && reason.as_deref() == Some("clear")
-        {
-            return self.sessions.remove(id).is_some();
-        }
         let s = self
             .sessions
             .entry(id.clone())

@@ -563,7 +563,34 @@ fn closed_sessions_stay_until_dismissed_or_pruned() {
 }
 
 #[test]
-fn clear_replaces_the_session() {
+fn clear_moves_the_session_to_closed() {
+    let mut st = Store::default();
+    st.apply(
+        &fx_with("SessionStart", serde_json::json!({"session_id": "a"})),
+        0,
+    );
+    st.apply(
+        &fx_with(
+            "UserPromptSubmit",
+            serde_json::json!({"session_id": "a", "prompt": "hello"}),
+        ),
+        1,
+    );
+    st.apply(
+        &fx_with(
+            "SessionEnd",
+            serde_json::json!({"session_id": "a", "reason": "clear"}),
+        ),
+        2,
+    );
+    let a = st.get("a").expect("kept, to resume");
+    assert_eq!(a.status, Status::Closed);
+    assert_eq!(a.closed_reason.as_deref(), Some("clear"));
+    assert!(a.is_removed(), "in the closed section");
+}
+
+#[test]
+fn clearing_an_unprompted_session_drops_it() {
     let mut st = Store::default();
     st.apply(
         &fx_with("SessionStart", serde_json::json!({"session_id": "a"})),
@@ -576,7 +603,7 @@ fn clear_replaces_the_session() {
         ),
         1,
     );
-    assert!(st.get("a").is_none());
+    assert!(st.get("a").is_none(), "nothing to resume");
 }
 
 #[test]

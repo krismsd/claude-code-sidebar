@@ -882,8 +882,9 @@ impl Session {
                 }
             }
             Event::SessionEnd { reason } => {
-                // `/exit` is the user saying they're done with it.
-                if reason.as_deref() == Some("prompt_input_exit") {
+                // `/exit` is the user saying they're done with it, and so is `/clear` (it goes on
+                // as a new session; the old conversation is still resumable from Closed).
+                if matches!(reason.as_deref(), Some("prompt_input_exit" | "clear")) {
                     self.removed = Some(true);
                 }
                 let idle_end = std::mem::take(&mut self.ending_idle);

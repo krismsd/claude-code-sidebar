@@ -24,6 +24,7 @@ export const ALERT_EMOJI: Record<AlertKind, string> = {
 
 const CLOSED_REASON: Record<string, string> = {
   prompt_input_exit: "exited",
+  clear: "cleared",
   other: "tab closed",
   logout: "logged out",
   lost: "process gone",

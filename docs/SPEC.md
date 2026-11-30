@@ -81,8 +81,8 @@ Status state machine:
 | `idle` | Stop | green "ready" plus recap |
 | `idle` + jobs | Stop with background work Claude waits on (the blue band: background agents, watchers; not services) | "waiting" (2026-11-02): faint blue stripes (no outline: it stood out too much), same timer. Promptable, but it carries on by itself, so it counts with working (the strip's spinner, dimmer and slower), not as needing the user. Tooltip: "Ready for a prompt · waiting on N agents/jobs". |
 | `error` | StopFailure | red ⚠️ |
-| `closed` | SessionEnd (`/exit` → reason `prompt_input_exit`; closing the tab → reason `other`), or PID gone without SessionEnd (crash, kill) | dimmed, in a "Closed" group at the bottom; click resumes it in a new tab |
-| (removed) | dismissed by the user; auto-pruned after 7 days closed (configurable); or SessionEnd reason `clear` (the session is replaced by a new one) | card fades out |
+| `closed` | SessionEnd (`/exit` → reason `prompt_input_exit`; `/clear` → reason `clear`, labelled "cleared"; closing the tab → reason `other`), or PID gone without SessionEnd (crash, kill) | dimmed, in a "Closed" group at the bottom; click resumes it in a new tab |
+| (removed) | dismissed by the user; auto-pruned after 7 days closed (configurable) | card fades out |
 
 Decision (2026-10-17): sessions stay visible after Claude Code exits, so they can be resumed. Closed sessions are saved to `%APPDATA%\cc-sidebar\sessions.json` so they survive app restarts. If a closed session is resumed with the same `session_id`, its card comes back to life.
 
@@ -186,7 +186,7 @@ Decisions (2026-10-17): stable project order with drag to reorder; trackers via 
 - **Project header:** colour band, name, label, a status summary, **+** (new session in the project root) and a **⋯** menu: Tasks…, Open folder, VS Code, Remove project. Removing (2026-11-15; was "Close project", refused while any session ran, so rarely usable) asks for a second click that says what it will end, ends its running sessions as session Remove does, then untracks it and drops all its sessions; a new session there brings it back.
 - **Kept until removed** (2026-10-21, replaces stars): every session stays in its project's list, whether it's running, dormant (its process ended: idle with nothing showing it, a tab closed, a crash; shown as "ready", and a click resumes it) or anything else.
   - **Remove** (right-click) moves it to the project's closed sessions and ends its process tree, background tasks included. It asks first when that stops work: it's working, waiting on the user, or has background tasks.
-  - `/exit` counts as removing. Resuming brings a session back into the list.
+  - `/exit` counts as removing, and so does `/clear` (2026-11-30: it used to delete the card, losing the conversation it cleared; the new session gets its own card). Resuming brings a session back into the list.
   - Only removed sessions are pruned after the retention period, and only they can be deleted.
   - **Minimise** folds a card to its title bar: the ▾/▸ toggle in the title bar's left edge (shown on hover, always on minimised cards), right-click, or ⋯ → Minimise all for a project. It opens by itself while the session needs the user.
   - Closed sessions don't take room in the list: the project header shows "N closed" (in place of "N open"), and it opens a menu of them, newest first with their age. A click reopens one (resume); ✕ deletes it.

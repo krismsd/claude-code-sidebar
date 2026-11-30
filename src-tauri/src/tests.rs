@@ -2097,6 +2097,45 @@ fn a_countdown_is_given_once() {
 }
 
 #[test]
+fn a_turn_end_in_the_transcript_stands_in_for_a_lost_stop() {
+    let mut s = Session::new(SID, 0);
+    s.apply(&ours("UserPromptSubmit"), 1_000, &th());
+    s.apply(&ours("PreToolUse"), 2_000, &th());
+    // An earlier turn's end changes nothing.
+    assert!(!s.turn_ended(400, Some("old"), 3_000));
+    assert_eq!(s.status, Status::Working);
+    // This turn's: ready, timed from the end, with its answer.
+    assert!(s.turn_ended(2_500, Some("Released."), 3_000));
+    assert_eq!((s.status, s.status_since), (Status::Idle, 2_500));
+    assert_eq!(s.last_answer.as_deref(), Some("Released."));
+    assert_eq!(s.current_tool, None);
+    assert!(s.unread);
+    assert!(
+        !s.turn_ended(2_500, Some("Released."), 4_000),
+        "already ready"
+    );
+}
+
+#[test]
+fn idle_prompt_while_working_means_the_stop_was_lost() {
+    let mut s = Session::new(SID, 0);
+    s.apply(&ours("UserPromptSubmit"), 1_000, &th());
+    s.apply(&ours("PreToolUse"), 2_000, &th());
+    s.apply(
+        &fx_with(
+            "Notification",
+            serde_json::json!({"session_id": SID, "notification_type": "idle_prompt",
+                "message": "Claude is waiting for your input"}),
+        ),
+        70_000,
+        &th(),
+    );
+    assert_eq!(s.status, Status::Idle);
+    assert_eq!(s.current_tool, None);
+    assert!(!s.in_turn);
+}
+
+#[test]
 fn escape_ends_the_turn() {
     let mut s = Session::new(SID, 0);
     s.apply(&ours("UserPromptSubmit"), 1_000, &th());

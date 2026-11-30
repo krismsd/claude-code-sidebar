@@ -1039,8 +1039,11 @@ impl Session {
                 {
                     self.set_status(Status::NeedsPermission, now)
                 }
-                // Not `idle_prompt`: Claude Code sends it a minute after any finished turn,
-                // which stays "ready".
+                // Claude Code sends it a minute after any finished turn, which stays "ready".
+                // Still working then means the Stop was lost (e.g. the app was restarting):
+                // the turn is over. The transcript watcher usually catches it first, with
+                // the answer.
+                Some("idle_prompt") if self.status == Status::Working => self.stop(None, None, now),
                 Some("elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input") => {
                     self.set_status(Status::NeedsInput, now)
                 }
@@ -1049,47 +1052,11 @@ impl Session {
             Event::Stop {
                 last_assistant_message,
                 background_tasks,
-            } => {
-                // The Haiku recap described the previous turn; a new one is on its way.
-                self.stop_seq += 1;
-                self.last_stop_at = Some(now);
-                self.recap_haiku = None;
-                self.recap_detail = None;
-                if let Some(msg) = last_assistant_message {
-                    self.recap = Some(recap_text(msg));
-                    self.last_answer = Some(answer_text(msg)).filter(|a| !a.is_empty());
-                    self.question = ending_question(msg);
-                }
-                // A new turn: Haiku's verdict on the last one no longer applies.
-                self.jobs_awaited = None;
-                self.set_background(background_tasks, now);
-                // The turn is over, so the only agents still going are background ones.
-                self.subagents_running = self.background.iter().filter(|b| b.agent).count() as u32;
-                self.current_tool = None;
-                self.pending_permission = None;
-                self.in_turn = false;
-                self.unread = true;
-                self.set_status(Status::Idle, now);
-                // A job Claude was waiting on is gone, and the turn wasn't the user's: it
-                // reported back, and Claude has dealt with it. Ready for you right away.
-                let now_running: Vec<&str> = self
-                    .background
-                    .iter()
-                    .map(|b| b.description.as_str())
-                    .collect();
-                let finished: Vec<String> = std::mem::take(&mut self.pending_jobs)
-                    .into_iter()
-                    .filter(|d| !now_running.contains(&d.as_str()))
-                    .collect();
-                if !std::mem::take(&mut self.user_turn) && !finished.is_empty() {
-                    let what = finished
-                        .iter()
-                        .find(|d| !d.is_empty())
-                        .map_or("Background job".to_string(), |d| truncate(d, 80));
-                    self.alert(AlertKind::Finished, format!("Finished: {what}"), now);
-                }
-                self.pending_jobs = self.awaited_jobs();
-            }
+            } => self.stop(
+                last_assistant_message.as_deref(),
+                Some(background_tasks),
+                now,
+            ),
             Event::StopFailure {
                 error,
                 error_details,
@@ -1142,6 +1109,76 @@ impl Session {
         if self.status != Status::Idle && self.closed_reason.as_deref() != Some("idle") {
             self.alerts.retain(|a| a.kind != AlertKind::Finished);
         }
+    }
+
+    /// The turn is over (the Stop hook, or its marker in the transcript when the hook was
+    /// lost). `background_tasks` is what still runs, when known.
+    fn stop(
+        &mut self,
+        last_assistant_message: Option<&str>,
+        background_tasks: Option<&[crate::events::BackgroundTask]>,
+        now: Ms,
+    ) {
+        // The Haiku recap described the previous turn; a new one is on its way.
+        self.stop_seq += 1;
+        self.last_stop_at = Some(now);
+        self.recap_haiku = None;
+        self.recap_detail = None;
+        if let Some(msg) = last_assistant_message {
+            self.recap = Some(recap_text(msg));
+            self.last_answer = Some(answer_text(msg)).filter(|a| !a.is_empty());
+            self.question = ending_question(msg);
+        }
+        // A new turn: Haiku's verdict on the last one no longer applies.
+        self.jobs_awaited = None;
+        // A turn end seen only in the transcript doesn't say what still runs.
+        if let Some(tasks) = background_tasks {
+            self.set_background(tasks, now);
+        }
+        // The turn is over, so the only agents still going are background ones.
+        self.subagents_running = self.background.iter().filter(|b| b.agent).count() as u32;
+        self.current_tool = None;
+        self.pending_permission = None;
+        self.in_turn = false;
+        self.unread = true;
+        self.set_status(Status::Idle, now);
+        // A job Claude was waiting on is gone, and the turn wasn't the user's: it
+        // reported back, and Claude has dealt with it. Ready for you right away.
+        let now_running: Vec<&str> = self
+            .background
+            .iter()
+            .map(|b| b.description.as_str())
+            .collect();
+        let finished: Vec<String> = std::mem::take(&mut self.pending_jobs)
+            .into_iter()
+            .filter(|d| !now_running.contains(&d.as_str()))
+            .collect();
+        if !std::mem::take(&mut self.user_turn) && !finished.is_empty() {
+            let what = finished
+                .iter()
+                .find(|d| !d.is_empty())
+                .map_or("Background job".to_string(), |d| truncate(d, 80));
+            self.alert(AlertKind::Finished, format!("Finished: {what}"), now);
+        }
+        self.pending_jobs = self.awaited_jobs();
+    }
+
+    /// The transcript shows the turn ended at `at` (Claude Code's turn-end records), but no
+    /// Stop arrived: the hook was lost, e.g. the app was restarting. Finish the turn, unless
+    /// that was an earlier turn's end.
+    pub fn turn_ended(&mut self, at: Ms, answer: Option<&str>, now: Ms) -> bool {
+        const SLACK: Ms = 500;
+        let turn = matches!(
+            self.status,
+            Status::Working | Status::NeedsPermission | Status::NeedsInput
+        );
+        if !turn || at + SLACK < self.status_since {
+            return false;
+        }
+        self.stop(answer, None, now);
+        self.status_since = at.min(now);
+        self.last_stop_at = Some(at.min(now));
+        true
     }
 
     /// The user pressed Escape (`at`, as the transcript or a hook says): the turn is over and

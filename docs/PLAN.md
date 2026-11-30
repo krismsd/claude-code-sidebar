@@ -359,6 +359,10 @@ Barely used (four items in two weeks), and the user-level MCP server loaded into
 
 - [x] Status band starts with `>_` while the session's process is alive (not dormant or closed); whether a view is open is deliberately not shown. An amber ↑ joins it when the process runs an older Claude Code than `claude` now starts (SPEC §3.3, §3.17). Versions come from the 30 s liveness call (`/proc/<pid>/exe`, `~/.local/bin/claude`), so no extra WSL calls and no hook change. No "restart on latest" action (the user's call).
 
+## Fixes (2026-11-30)
+
+- [x] A session that ran `scripts/release.sh` stayed "working" after its turn ended. The reinstall took the app down, `cc-hook`'s 15 s pause after a failed connect dropped the turn's `Stop`, and the `idle_prompt` a few minutes later was ignored. Now three layers: `cc-hook` lets `Stop`/`StopFailure`/`SessionEnd` skip the pause and retry detached for 45 s; the transcript watcher ends a mid-turn card when it sees Claude Code's turn-end records (`stop_hook_summary`, `turn_duration`), with the answer; and `idle_prompt` while working ends the turn. Shim tested with a fake app that came back after 5 s, and in a sandbox `claude -p` against a dead port (exited in 3 s, `Stop` and `SessionEnd` delivered once the listener started).
+
 ## Fixes (2026-10-30)
 
 - [x] An Azure DevOps PR created from a repo subfolder without `--org` (the shell had `cd api` earlier) was never looked up: the lookup ran in the session's folder, which has no Azure DevOps remote ("--organization must be specified"). PRs now remember the folder they were created from (transcript `cwd` plus any `cd` in the command, heredocs skipped), and the lookup runs there. PRs saved without one get it from a transcript re-read on load. Verified live: after the release, the PR got its repo subfolder and its lookup succeeded (open, checks passing, review required).

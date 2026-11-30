@@ -625,6 +625,9 @@ impl Store {
         if let Some(at) = scan.interrupted {
             changed |= s.interrupted(at, crate::server::now_ms());
         }
+        if let Some((at, answer)) = scan.turn_ended {
+            changed |= s.turn_ended(at, answer.as_deref(), crate::server::now_ms());
+        }
         changed
     }
 

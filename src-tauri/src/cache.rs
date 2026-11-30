@@ -3,7 +3,8 @@
 //! which). Past that, the next prompt sends the whole context again at full price. Every 30 s,
 //! for sessions not removed, read the end of the transcript (over \\wsl.localhost, only when
 //! it has grown) for the last request's time, lifetime and size, and any compaction since.
-//! Sessions mid-turn are read every 5 s: pressing Escape fires no hook, and only shows here.
+//! Sessions mid-turn are read every 5 s: pressing Escape fires no hook, and only shows here,
+//! and a turn's end shows here too when its Stop hook was lost (the app was restarting).
 use crate::server::{Ctx, publish};
 use crate::session::Ms;
 use serde::{Deserialize, Serialize};
@@ -44,12 +45,16 @@ pub struct Scan {
     pub interrupted: Option<Ms>,
     /// The model of the last request (changes with `/model`).
     pub model: Option<String>,
+    /// The last turn ended (Claude Code's `stop_hook_summary` / `turn_duration` records), with
+    /// nothing since: when, and the turn's last assistant text.
+    pub turn_ended: Option<(Ms, Option<String>)>,
 }
 
 /// Read a transcript's tail (JSONL; the first line may be cut).
 pub fn scan(text: &str) -> Scan {
     let mut out = Scan::default();
     let mut ttl = None;
+    let mut answer: Option<String> = None;
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -60,6 +65,18 @@ pub fn scan(text: &str) -> Scan {
         let at = v["timestamp"].as_str().and_then(parse_time);
         match v["type"].as_str() {
             Some("assistant") => {
+                // More of the turn (a Stop hook can make Claude carry on).
+                out.turn_ended = None;
+                let said: Vec<&str> = v["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["type"] == "text")
+                    .filter_map(|p| p["text"].as_str())
+                    .collect();
+                if !said.is_empty() && !said.join("").trim().is_empty() {
+                    answer = Some(said.join("\n"));
+                }
                 // "<synthetic>": Claude Code's own messages (errors, interrupts), not a request.
                 if let Some(m) = v["message"]["model"]
                     .as_str()
@@ -96,6 +113,20 @@ pub fn scan(text: &str) -> Scan {
             Some("user") if is_prompt(&v) => {
                 out.compacted = None;
                 out.interrupted = None;
+                out.turn_ended = None;
+                answer = None;
+            }
+            Some("system")
+                if (v["subtype"] == "stop_hook_summary"
+                    && v["preventedContinuation"].as_bool() != Some(true))
+                    || v["subtype"] == "turn_duration" =>
+            {
+                // Both are written at a turn's end: keep the first one's time.
+                if out.turn_ended.is_none()
+                    && let Some(at) = at
+                {
+                    out.turn_ended = Some((at, answer.clone()));
+                }
             }
             Some("system") if v["subtype"] == "compact_boundary" => {
                 let m = &v["compactMetadata"];
@@ -271,6 +302,53 @@ mod tests {
         // Subagents' requests are another cache.
         let side = five.replace("\"isSidechain\":false", "\"isSidechain\":true");
         assert_eq!(scan(&side).cache, None);
+    }
+
+    #[test]
+    fn turn_end_with_its_answer() {
+        let prompt = r#"{"type":"user","timestamp":"2026-11-30T04:14:19.000Z","message":{"role":"user","content":"commit push and release"}}"#;
+        let tool = r#"{"type":"user","timestamp":"2026-11-30T04:15:00.000Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#;
+        let said = |ts: &str, t: &str| {
+            serde_json::json!({"type": "assistant", "timestamp": ts,
+                "message": {"content": [{"type": "text", "text": t}]}})
+            .to_string()
+        };
+        let summary = r#"{"type":"system","subtype":"stop_hook_summary","preventedContinuation":false,"timestamp":"2026-11-30T04:21:03.776Z"}"#;
+        let duration =
+            r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-11-30T04:21:03.783Z"}"#;
+        let away =
+            r#"{"type":"system","subtype":"away_summary","timestamp":"2026-11-30T04:24:04.859Z"}"#;
+        let t = [
+            prompt,
+            &said("2026-11-30T04:14:30.000Z", "Pushing next."),
+            tool,
+            &said("2026-11-30T04:21:03.706Z", "Released."),
+            summary,
+            duration,
+            away,
+        ]
+        .join("\n");
+        assert_eq!(
+            scan(&t).turn_ended,
+            Some((
+                parse_time("2026-11-30T04:21:03.776Z").unwrap(),
+                Some("Released.".into())
+            ))
+        );
+        // Mid-turn: no end yet.
+        assert_eq!(scan(&t[..t.find(summary).unwrap()]).turn_ended, None);
+        // A new prompt, or Claude carrying on, means it's not over.
+        let next = format!("{t}\n{}", prompt.replace("04:14:19", "04:30:00"));
+        assert_eq!(scan(&next).turn_ended, None);
+        let on = format!("{t}\n{}", said("2026-11-30T04:30:00.000Z", "More."));
+        assert_eq!(scan(&on).turn_ended, None);
+        // A Stop hook that blocked keeps the turn going.
+        let blocked = summary.replace(
+            "\"preventedContinuation\":false",
+            "\"preventedContinuation\":true",
+        );
+        let t2 = [prompt, &said("2026-11-30T04:21:03.706Z", "Done?"), &blocked].join("\n");
+        assert_eq!(scan(&t2).turn_ended, None);
     }
 
     #[test]

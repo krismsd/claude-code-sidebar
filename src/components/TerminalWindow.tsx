@@ -253,9 +253,12 @@ function Pane({ name, active, session }: { name: string; active: boolean; sessio
       return true;
     });
     // A paste with no text (an image): send ^V, so Claude Code reads the clipboard itself.
+    // Stop the event too: xterm.js ignores preventDefault and would also send an empty
+    // bracketed paste, which Claude Code treats as a second image paste.
     const onPaste = (e: ClipboardEvent) => {
       if (!e.clipboardData?.getData("text/plain")) {
         e.preventDefault();
+        e.stopPropagation();
         send("\x16");
       }
     };

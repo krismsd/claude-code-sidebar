@@ -845,6 +845,17 @@ impl Session {
         if matches!(&hook.event, Event::UserPromptSubmit { prompt } if !injected(prompt)) {
             self.user_turn = true;
             self.unread = false;
+            // You're back with new instructions: alerts about what happened before are
+            // handled. Alerts about something still going on (⏳ 🐌 🚦) clear when it ends.
+            self.alerts.retain(|a| {
+                !matches!(
+                    a.kind,
+                    AlertKind::Denied
+                        | AlertKind::StopFailure
+                        | AlertKind::RepeatedFailure
+                        | AlertKind::Pr
+                )
+            });
         }
 
         // A background agent works on after the turn: its tool calls aren't the session's turn,
@@ -959,7 +970,10 @@ impl Session {
                 }
             }
             Event::PostToolUse { tool_name } => {
-                self.tool_failures.remove(tool_name);
+                // The tool works again: its 🔁 alert is over.
+                if self.tool_failures.remove(tool_name).unwrap_or(0) >= th.repeat_failures {
+                    self.alerts.retain(|a| a.kind != AlertKind::RepeatedFailure);
+                }
                 self.pending_permission = None;
                 self.set_status(Status::Working, now);
             }
@@ -1150,6 +1164,8 @@ impl Session {
         self.in_turn = false;
         self.unread = true;
         self.set_status(Status::Idle, now);
+        // Compaction is over by the turn's end, even if its SessionStart was lost.
+        self.alerts.retain(|a| a.kind != AlertKind::Compact);
         // A job Claude was waiting on is gone, and the turn wasn't the user's: it
         // reported back, and Claude has dealt with it. Ready for you right away.
         let now_running: Vec<&str> = self

@@ -554,6 +554,15 @@ impl Store {
                 .unwrap_or_default()
         );
         let mut news = Vec::new();
+        // Recovered: its 🔀 alert about this PR is over.
+        let mut over = Vec::new();
+        if p.checks == Some(Checks::Failing) && st.checks != Some(Checks::Failing) {
+            over.push(format!("PR checks failed: {name}"));
+        }
+        if p.review == Some(Review::ChangesRequested) && st.review != Some(Review::ChangesRequested)
+        {
+            over.push(format!("Changes requested: {name}"));
+        }
         if !first {
             if st.checks == Some(Checks::Failing) && p.checks != Some(Checks::Failing) {
                 news.push(format!("PR checks failed: {name}"));
@@ -579,6 +588,12 @@ impl Store {
         if p.repo.is_none() {
             p.repo = p.url.as_deref().and_then(crate::prs::repo_from_url);
         }
+        s.alerts.retain(|a| {
+            a.kind != AlertKind::Pr
+                || !over
+                    .iter()
+                    .any(|o| crate::events::truncate(o, 100) == a.text)
+        });
         for text in news {
             s.alert(AlertKind::Pr, crate::events::truncate(&text, 100), now);
         }

@@ -279,8 +279,10 @@ fn repeated_tool_failures() {
     assert!(!s.has_alert(AlertKind::RepeatedFailure));
     s.apply(&ours("PostToolUseFailure"), 3, &th());
     assert!(s.has_alert(AlertKind::RepeatedFailure));
-    // A success resets the count (the alert itself stays until dismissed).
+    // Another tool succeeding changes nothing; the failing one succeeding resets the count
+    // and ends the alert.
     s.apply(&ours("PostToolUse"), 4, &th()); // Read succeeded, Bash count untouched
+    assert!(s.has_alert(AlertKind::RepeatedFailure));
     s.apply(
         &fx_with(
             "PostToolUse",
@@ -289,9 +291,45 @@ fn repeated_tool_failures() {
         5,
         &th(),
     );
-    s.alerts.clear();
+    assert!(
+        !s.has_alert(AlertKind::RepeatedFailure),
+        "cleared on success"
+    );
     s.apply(&ours("PostToolUseFailure"), 6, &th());
     assert!(!s.has_alert(AlertKind::RepeatedFailure));
+}
+
+#[test]
+fn your_next_prompt_clears_event_alerts() {
+    let t = th();
+    let mut s = Session::new(SID, 0);
+    s.apply(&ours("UserPromptSubmit"), 1, &t);
+    s.apply(&ours("PermissionDenied.auto-classifier"), 2, &t);
+    for at in 3..=5 {
+        s.apply(&ours("PostToolUseFailure"), at, &t);
+    }
+    s.alert(AlertKind::Pr, "PR merged: #7".into(), 6);
+    s.apply(
+        &hook_from(serde_json::json!({
+            "session_id": SID, "hook_event_name": "StopFailure", "error": "rate_limit"
+        })),
+        7,
+        &t,
+    );
+    s.apply(&ours("PreCompact"), 8, &t);
+    assert_eq!(s.alerts.len(), 5);
+    // Clicking the card isn't enough, and neither is a background task reporting back.
+    s.apply(&ours("UserPromptSubmit.task-notification"), 9, &t);
+    assert_eq!(s.alerts.len(), 5);
+    s.apply(&ours("UserPromptSubmit"), 10, &t);
+    let left: Vec<_> = s.alerts.iter().map(|a| a.kind).collect();
+    assert_eq!(
+        left,
+        vec![AlertKind::Compact],
+        "compaction is still going on"
+    );
+    s.apply(&ours("Stop"), 11, &t);
+    assert!(s.alerts.is_empty(), "compaction is over by the turn's end");
 }
 
 #[test]
@@ -1742,6 +1780,15 @@ fn pr_alerts_on_failing_checks_changes_requested_and_merge() {
         800_000,
     );
     assert_eq!(last(&st).as_deref(), Some("PR checks failed: #7 Fix login"));
+    // Checks pass again: the alert is over.
+    set(
+        &mut st,
+        Checks::Passing,
+        Review::Required,
+        State::Open,
+        850_000,
+    );
+    assert_eq!(last(&st), None, "cleared once checks pass");
     set(
         &mut st,
         Checks::Failing,
@@ -1753,6 +1800,14 @@ fn pr_alerts_on_failing_checks_changes_requested_and_merge() {
         last(&st).as_deref(),
         Some("Changes requested: #7 Fix login")
     );
+    set(
+        &mut st,
+        Checks::Failing,
+        Review::Approved,
+        State::Open,
+        950_000,
+    );
+    assert_eq!(last(&st), None, "cleared once approved");
     set(
         &mut st,
         Checks::Passing,

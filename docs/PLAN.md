@@ -365,7 +365,7 @@ The user asked for a recap of a day across all sessions. On reflection, they wan
 
 - [x] `cc-standup` (WSL, Python): collects the project's transcripts, your commits and git loose ends for the period, and makes one Sonnet call with a JSON schema for done, next and blockers. Tried on two real projects (read-only): a day of 33 turns gives a 23k-character digest and an answer in about 7 s.
 - [x] `standup.rs` (`cached_standup`, `make_standup`, `open_standup`, kept in `standups.json`), `standup_command` setting, the standup window, and "Standup…" in the project menu. Periods and copy text are in `src/lib/standup.ts`, with tests.
-- [ ] Seen working on screen after release.
+- [x] Seen working on screen after release: checked by the user (2026-12-07).
 
 ## Fixes (2026-11-30)
 

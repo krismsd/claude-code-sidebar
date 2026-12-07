@@ -407,6 +407,17 @@ function General({
           <option value="window">tmux, shown in the sidebar's own window</option>
         </select>
       </Field>
+      <Field
+        label="New projects go in"
+        hint="A WSL folder (~ allowed). Used by + → New project, and by claudes new <name> in a terminal."
+      >
+        <input
+          type="text"
+          value={config.projects_dir}
+          spellCheck={false}
+          onChange={(e) => set("projects_dir", e.target.value)}
+        />
+      </Field>
       <Field label="New and resumed tabs open in">
         <select
           value={wtKind}

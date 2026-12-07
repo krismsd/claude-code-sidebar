@@ -367,6 +367,15 @@ The user asked for a recap of a day across all sessions. On reflection, they wan
 - [x] `standup.rs` (`cached_standup`, `make_standup`, `open_standup`, kept in `standups.json`), `standup_command` setting, the standup window, and "Standup…" in the project menu. Periods and copy text are in `src/lib/standup.ts`, with tests.
 - [x] Seen working on screen after release: checked by the user (2026-12-07).
 
+## M37: New project (2026-12-07)
+
+The user makes new projects by hand (terminal, `~/dev`, mkdir, `claudes`). Chosen from the options offered: a New project form with a first prompt, and `claudes new` (SPEC §3.11, §3.1). Templates were left for later.
+
+- [x] `projects_dir` setting (default `~/dev`), synced to `~/.config/cc-sidebar/projects-dir` for `claudes`.
+- [x] `create_project`: folder + optional `git init` in WSL, track, optional session with a first prompt. Name check with tests on both sides. The WSL part was tested for real against the sandbox (`cargo test --lib -- --ignored creates_project_dirs`).
+- [x] `claudes new [--no-git] <name> [claude args…]`, tried in the sandbox with a stub `claude`.
+- [x] Seen working on screen after release: form, then a session started in a new project (the user made one in ~/dev with git and a first prompt, 2026-12-07).
+
 ## Fixes (2026-11-30)
 
 - [x] A session that ran `scripts/release.sh` stayed "working" after its turn ended. The reinstall took the app down, `cc-hook`'s 15 s pause after a failed connect dropped the turn's `Stop`, and the `idle_prompt` a few minutes later was ignored. Now three layers: `cc-hook` lets `Stop`/`StopFailure`/`SessionEnd` skip the pause and retry detached for 45 s; the transcript watcher ends a mid-turn card when it sees Claude Code's turn-end records (`stop_hook_summary`, `turn_duration`), with the answer; and `idle_prompt` while working ends the turn. Shim tested with a fake app that came back after 5 s, and in a sandbox `claude -p` against a dead port (exited in 3 s, `Stop` and `SessionEnd` delivered once the listener started).

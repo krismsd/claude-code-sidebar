@@ -1,7 +1,7 @@
 //! Tasks from issue trackers (SPEC §3.12): `cc-tasks` asks Claude to read them through a
 //! claude.ai connector; picking one starts a session with the task as its first prompt.
 use crate::config::Config;
-use crate::project::{self, TasksConfig};
+use crate::project::TasksConfig;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -80,18 +80,7 @@ pub fn start(
     task: &Task,
     tc: Option<&TasksConfig>,
 ) -> Result<Option<String>, String> {
-    let safe_id: String = task
-        .id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .collect();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let linux = format!("/tmp/cc-sidebar-task-{safe_id}-{nonce}.md");
-    std::fs::write(project::windows_path(&cfg.distro, &linux), prompt(task, tc))
-        .map_err(|e| e.to_string())?;
+    let linux = crate::actions::prompt_file(cfg, &task.id, &prompt(task, tc))?;
     crate::focus::launch(
         cfg,
         &cfg.distro,

@@ -75,16 +75,104 @@ pub fn hide(s: &Session, cfg: &Config) -> Result<(), String> {
     }
 }
 
-/// Write ~/.config/cc-sidebar/host in WSL so `claudes` typed in any terminal uses tmux too
-/// (or remove it). Runs whenever the config is applied.
+/// Tell `claudes` in WSL what the settings say (SPEC §3.14, §3.11): ~/.config/cc-sidebar/host
+/// holds "tmux" when sessions are hosted in tmux (absent otherwise), and projects-dir the
+/// folder `claudes new` creates projects in. Runs whenever the config is applied.
 pub fn sync_host(cfg: &Config) {
-    let script = if cfg.tmux() {
-        "mkdir -p ~/.config/cc-sidebar && printf tmux > ~/.config/cc-sidebar/host"
-    } else {
-        "rm -f ~/.config/cc-sidebar/host"
-    };
-    let _ = hidden(Command::new("wsl.exe").args(["-d", &cfg.distro, "-e", "sh", "-c", script]))
-        .status();
+    let script = format!(
+        "mkdir -p ~/.config/cc-sidebar && cd ~/.config/cc-sidebar && printf %s \"$1\" > projects-dir && {}",
+        if cfg.tmux() {
+            "printf tmux > host"
+        } else {
+            "rm -f host"
+        }
+    );
+    let _ = hidden(Command::new("wsl.exe").args([
+        "-d",
+        &cfg.distro,
+        "-e",
+        "sh",
+        "-c",
+        &script,
+        "sh",
+        &cfg.projects_dir,
+    ]))
+    .status();
+}
+
+/// Check a name for "New project" / `claudes new`: one folder name of letters, digits, `.`,
+/// `_` and `-`, not starting with `.` or `-` (so it is safe on any command line).
+pub fn check_project_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Give the project a name".into());
+    }
+    if name.len() > 100 {
+        return Err("That name is too long".into());
+    }
+    if name.starts_with('.') || name.starts_with('-') {
+        return Err("A project name can't start with . or -".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("Use only letters, digits, . _ and - in a project name".into());
+    }
+    Ok(())
+}
+
+/// Create `<projects_dir>/<name>` in WSL (with `git init` if asked) and return its Linux path.
+/// Refuses a folder that already exists.
+#[cfg(windows)]
+pub fn create_project_dir(cfg: &Config, name: &str, git: bool) -> Result<String, String> {
+    check_project_name(name)?;
+    const SCRIPT: &str = r#"d=$1
+case $d in "~") d=$HOME ;; "~/"*) d=$HOME/${d#"~/"} ;; esac
+p=${d%/}/$2
+if [ -e "$p" ]; then echo "$p already exists" >&2; exit 3; fi
+mkdir -p -- "$p" || exit 1
+if [ "$3" = 1 ]; then git -C "$p" init -q || exit 1; fi
+printf %s "$p""#;
+    let out = hidden(Command::new("wsl.exe").args([
+        "-d",
+        &cfg.distro,
+        "-e",
+        "sh",
+        "-c",
+        SCRIPT,
+        "sh",
+        &cfg.projects_dir,
+        name,
+        if git { "1" } else { "0" },
+    ]))
+    .output()
+    .map_err(|e| e.to_string())?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || !path.starts_with('/') {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("Couldn't create {name} ({})", out.status)
+        } else {
+            err
+        });
+    }
+    Ok(path)
+}
+
+/// Write a session's first prompt to a file in WSL's /tmp, for `claudes` to read and delete
+/// (CC_SIDEBAR_PROMPT_FILE), so the text never goes through wt.exe's command line.
+pub fn prompt_file(cfg: &Config, label: &str, text: &str) -> Result<String, String> {
+    let safe: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let linux = format!("/tmp/cc-sidebar-prompt-{safe}-{nonce}.md");
+    std::fs::write(project::windows_path(&cfg.distro, &linux), text).map_err(|e| e.to_string())?;
+    Ok(linux)
 }
 
 pub fn open_folder(s: &Session, cfg: &Config) -> Result<(), String> {
@@ -298,5 +386,47 @@ mod tests {
         );
         assert_eq!(linux_path(r"D:\").as_deref(), Some("/mnt/d"));
         assert_eq!(linux_path("relative\\x"), None);
+    }
+
+    /// Runs against WSL: `cargo test --lib -- --ignored creates_project_dirs`. Makes folders
+    /// under ~/cc-sidebar-sandbox/new-test only.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn creates_project_dirs() {
+        let cfg = Config {
+            projects_dir: "~/cc-sidebar-sandbox/new-test".into(),
+            ..Config::default()
+        };
+        let name = format!("rs-{}", std::process::id());
+        let path = create_project_dir(&cfg, &name, true).unwrap();
+        assert!(
+            path.starts_with('/')
+                && path.ends_with(&format!("/cc-sidebar-sandbox/new-test/{name}"))
+        );
+        assert!(project::windows_path(&cfg.distro, &format!("{path}/.git")).is_dir());
+        let again = create_project_dir(&cfg, &name, true).unwrap_err();
+        assert!(again.contains("already exists"), "{again}");
+        assert!(create_project_dir(&cfg, "a b", false).is_err());
+    }
+
+    #[test]
+    fn project_names() {
+        for ok in ["app", "my-app", "my_app.v2", "2026-scratch", "A"] {
+            assert_eq!(check_project_name(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "",
+            ".hidden",
+            "-x",
+            "a b",
+            "a/b",
+            "../x",
+            "x;y",
+            "café",
+            "x".repeat(101).as_str(),
+        ] {
+            assert!(check_project_name(bad).is_err(), "{bad}");
+        }
     }
 }

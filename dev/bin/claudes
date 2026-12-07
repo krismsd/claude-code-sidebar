@@ -11,6 +11,33 @@
 #   running. CC_SIDEBAR_DETACHED=1 starts it without attaching (the sidebar opens a view).
 #   CC_SIDEBAR_TAG may be given to choose the tag (the sidebar does, to know the tmux name).
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/cc-sidebar"
+# `claudes new [--no-git] <name> [claude args…]`: make <projects dir>/<name> (the sidebar's
+# "New projects go in" setting, synced to $conf/projects-dir; ~/dev by default), git init it
+# and start there. Same name rules as the sidebar's New project (SPEC §3.11).
+if [ "${1:-}" = new ]; then
+  shift
+  git=1
+  if [ "${1:-}" = --no-git ]; then git=; shift; fi
+  name="${1:-}"
+  if [ -z "$name" ] || [ "$name" = -h ] || [ "$name" = --help ]; then
+    echo "usage: claudes new [--no-git] <name> [claude args…]" >&2; exit 2
+  fi
+  shift
+  case $name in
+    -*|.*|*[!A-Za-z0-9._-]*)
+      echo "claudes new: use only letters, digits, . _ and - (not starting with . or -)" >&2
+      exit 2 ;;
+  esac
+  dir="${CC_SIDEBAR_PROJECTS_DIR:-$(cat "$conf/projects-dir" 2>/dev/null)}"
+  dir="${dir:-~/dev}"
+  case $dir in "~") dir=$HOME ;; "~/"*) dir=$HOME/${dir#"~/"} ;; esac
+  path="${dir%/}/$name"
+  if [ -e "$path" ]; then echo "claudes new: $path already exists" >&2; exit 1; fi
+  mkdir -p -- "$path" || exit 1
+  if [ -n "$git" ]; then git -C "$path" init -q || exit 1; fi
+  cd "$path" || exit 1
+  echo "Created $path"
+fi
 root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 # CC_SIDEBAR_PROMPT_FILE (optional): first prompt, e.g. a task picked in the sidebar. Read
 # and deleted here so the text never goes through wt.exe's command line.

@@ -541,6 +541,57 @@ fn track_project(ctx: State<'_, Ctx>, path: String) -> Result<String, String> {
     Ok(name)
 }
 
+/// The folder "New project" creates projects in, as configured (`~` kept).
+#[tauri::command]
+fn projects_dir(ctx: State<'_, Ctx>) -> String {
+    ctx.config.read().unwrap().projects_dir.clone()
+}
+
+/// "New project" (SPEC §3.11): create `<projects_dir>/<name>`, track it and, if asked, start
+/// a session there with an optional first prompt. Returns the project's name.
+#[cfg(windows)]
+#[tauri::command]
+async fn create_project(
+    app: tauri::AppHandle,
+    ctx: State<'_, Ctx>,
+    name: String,
+    git: bool,
+    start: bool,
+    prompt: String,
+) -> Result<String, String> {
+    let (cfg, overrides) = (
+        ctx.config.read().unwrap().clone(),
+        ctx.overrides.read().unwrap().clone(),
+    );
+    let (project, hosted) = tauri::async_runtime::spawn_blocking(move || {
+        let path = actions::create_project_dir(&cfg, name.trim(), git)?;
+        let project = actions::project_at(&path, &cfg, &overrides)?;
+        if !start {
+            return Ok::<_, String>((project, None));
+        }
+        let prompt = prompt.trim();
+        let file = if prompt.is_empty() {
+            None
+        } else {
+            Some(actions::prompt_file(&cfg, &project.name, prompt)?)
+        };
+        let env: Vec<(&str, &str)> = file
+            .iter()
+            .map(|f| ("CC_SIDEBAR_PROMPT_FILE", f.as_str()))
+            .collect();
+        let hosted =
+            crate::focus::launch(&cfg, &cfg.distro, &project.root, &project.name, "", &env)?;
+        Ok((project, hosted))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let name = project.name.clone();
+    ctx.store.lock().unwrap().track(project, server::now_ms());
+    server::publish(&ctx);
+    show_hosted(&app, hosted, "")?;
+    Ok(name)
+}
+
 /// Open the Windows emoji picker (Win + .) on the field the settings window just focused.
 #[cfg(windows)]
 #[tauri::command]
@@ -795,6 +846,9 @@ pub fn run() {
             new_session,
             #[cfg(windows)]
             track_project,
+            #[cfg(windows)]
+            create_project,
+            projects_dir,
             #[cfg(windows)]
             pick_folder
         ])

@@ -231,6 +231,7 @@ export interface Config {
   standup_command: string;
   autostart: boolean;
   session_mode: "terminal" | "tmux" | "window";
+  projects_dir: string;
 }
 
 export interface TasksConfig {

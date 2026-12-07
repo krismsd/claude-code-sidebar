@@ -41,6 +41,7 @@ A small script used instead of `claude`. Plain `claude` still works, with fewer 
 - Generates `CC_SIDEBAR_TAG` (short random id) and exports `CC_SIDEBAR_PID=$$`, then `exec claude --channels <our channel> "$@"`. Because of `exec`, the PID stays the claude process.
 - Sets `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` and writes the tab title via OSC 0: `[cc:<tag>] <project>`. Verified in S2: it survives idle, working and done.
 - `WT_SESSION` is inherited unchanged (Windows Terminal already sets it per pane), and `cc-hook` forwards it as well.
+- `claudes new [--no-git] <name> [claude args…]` (2026-12-07) makes `<projects dir>/<name>`, runs `git init` in it (skip with `--no-git`), cds into it and starts as usual, so a prompt can follow the name. The projects dir comes from `CC_SIDEBAR_PROJECTS_DIR`, else `~/.config/cc-sidebar/projects-dir` (the app writes the `projects_dir` setting there), else `~/dev`. Name rules and the refusal of existing folders are the same as the sidebar's New project (§3.11).
 
 ### 3.2 Hooks → app
 
@@ -174,6 +175,15 @@ These still appear (hooks are global after install) but have no tag, PID or chan
 Edited from a **settings window** (⚙ → Settings…, or the tray), with General, Alerts, Projects and Advanced tabs. It covers config.toml and projects.toml (per-project name, label, emoji, colour and task source). Save writes only what changed into the files, keeping their comments; the file watcher applies it as it would a hand edit. The files stay the source of truth and can still be edited by hand.
 
 ### 3.11 Add project (2026-10-17; was "new session")
+
+**New project (2026-12-07).** The user kept leaving the sidebar to make one (terminal, `cd ~/dev`, `mkdir`, `claudes`). The footer's **+** panel now opens on a New project form:
+
+- **Name** → `<projects_dir>/<name>`, shown as you type. `projects_dir` is a setting (Sessions tab, "New projects go in"; default `~/dev`, `~` allowed). A name is one folder: letters, digits, `.`, `_`, `-`, not starting with `.` or `-` (checked as you type in `src/lib/newProject.ts`; `actions::check_project_name` has the final say). An existing folder is refused, never reused.
+- **git init** (on by default) and **Start a session** (on by default). With a session, an optional **first prompt** ("What's it for?") goes in through `CC_SIDEBAR_PROMPT_FILE`, as task prompts do. Ctrl+Enter creates.
+- `create_project` makes the folder in WSL (`wsl.exe … sh -c`, with the name and folder as arguments, not spliced into the script), tracks the project and launches the session like the project's own **+**. It lands at the bottom of the list like any new project.
+- The same thing from a terminal: `claudes new <name>` (§3.1).
+
+Below the form, "Add an existing project" keeps the original picker.
 
 The footer's **+** (the sidebar has no header since 2026-10-22: its +, ⚙ and collapse buttons sit beside the usage bars, and a floating window is dragged by the footer) adds a project (tracked, no session) from recents not already in the sidebar, or any folder; sessions start from the project's own **+**. Original design:
 

@@ -76,6 +76,12 @@ pub fn validate(c: &Config) -> Result<(), String> {
     if c.distro.trim().is_empty() || c.launcher.trim().is_empty() {
         return Err("WSL distro and launcher can't be empty".into());
     }
+    if !(c.projects_dir.starts_with('/')
+        || c.projects_dir == "~"
+        || c.projects_dir.starts_with("~/"))
+    {
+        return Err("Projects folder must be a WSL path such as ~/dev or /home/you/dev".into());
+    }
     if c.terminal_window.trim().is_empty() || c.terminal_window.contains(';') {
         return Err("Terminal window must be \"0\", \"new\" or a name without ';'".into());
     }

@@ -52,6 +52,9 @@ pub struct Config {
     /// "tmux" (in tmux, shown in Windows Terminal: closing the tab keeps it running) or
     /// "window" (in tmux, shown in the sidebar's own terminal window).
     pub session_mode: String,
+    /// Parent folder (in WSL; `~` allowed) for projects made with "New project" and
+    /// `claudes new` (SPEC §3.11).
+    pub projects_dir: String,
 }
 
 fn default_sounds() -> BTreeMap<String, String> {
@@ -106,6 +109,7 @@ impl Default for Config {
             standup_command: "cc-standup".into(),
             autostart: false,
             session_mode: "terminal".into(),
+            projects_dir: "~/dev".into(),
         }
     }
 }
@@ -131,6 +135,7 @@ tasks_command = "cc-tasks" # lists project tasks via Claude + connectors (see pr
 standup_command = "cc-standup" # a project's standup update: one Sonnet call when you ask ("" to disable)
 autostart = false          # start cc-sidebar when you sign in to Windows
 session_mode = "terminal"  # "terminal", "tmux" (keeps running when the tab closes) or "window" (tmux, in the sidebar's own window)
+projects_dir = "~/dev"     # where "New project" and `claudes new <name>` create projects (in WSL)
 
 # Sound per alert: a .wav path, a Windows sound alias (e.g. "SystemHand"), or "" for none.
 [sounds]

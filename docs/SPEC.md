@@ -237,6 +237,11 @@ A footer shows the account's 5-hour and weekly usage (% and reset time), read fr
 
 **Processes only live while they're needed** (2026-10-21). A conversation (the card) is permanent; its process is not. A tmux session with no terminal showing it, for 5 s with no new event, is ended (SIGTERM) when it has nothing to do: it's idle, new or errored, with no pending permission, nothing in the background (jobs, dev servers, background agents) and no agents running. Working, waiting-on-you and background work keep it alive. A session never prompted whose view the user closes in the sidebar's terminal window skips the 5 s wait: the close triggers an immediate check, and it ends within about a second (its card goes with it). Its SessionEnd is recorded as `idle`, and the UI treats that as **dormant**: shown and sorted as a ready conversation (green pill, ✅ alert kept), and a click resumes it. Resumed sessions start as "ready", not "new".
 
+**Restarts and resumes racing an end** (2026-12-07). A reinstall closed the sidebar's terminal window, so every session went unattached, and the new app ended three of them 12 s after starting. One was resumed a second later, the old process's SessionEnd landed after the new SessionStart and closed the card, and clicking the card then refused ("already running"), leaving no way back from the sidebar. Three rules since:
+- Nothing is ended for being unwatched in the app's first 5 minutes (a restart detaches every view in window mode; none was left on purpose).
+- A SessionEnd whose `X-CC-Pid` isn't the session's current PID (an older process) is ignored.
+- Clicking a closed card whose conversation is still running (`pgrep '^claude .*--resume <id>'`) shows the tmux session running it (found by its pane PID on our socket), in the sidebar's window or a new tab. Only a resume running outside our tmux still gets "already running".
+
 **Job or service** (2026-10-21, revised 2026-10-22): each running background command is classified as follows.
 - **A task reporting progress is a job** (2026-10-30): it called `cc-progress` (§3.18).
 - **Subscriptions are never jobs** (2026-10-27): items Claude Code keeps itself, with no command, such as "live updates for artifact … (re-armed on session resume)" (comments and republishes of a published artifact), never finish, so they are background tasks whatever Haiku says.

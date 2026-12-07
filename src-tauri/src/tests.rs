@@ -552,6 +552,30 @@ fn store_drops_internal_events_and_orders() {
     assert_eq!(ids, ["c", "b", "a"]);
 }
 
+/// Ended by the sidebar and resumed at once: the old process's SessionEnd lands after the new
+/// one's SessionStart and must not close the running session (seen 2026-12-07).
+#[test]
+fn late_session_end_from_an_old_process_is_ignored() {
+    let mut st = Store::default();
+    let pid = |p: &str| serde_json::json!({"session_id": SID, "_headers": {"x-cc-pid": p, "x-cc-tag": "s1test"}});
+    let mut start = raw("SessionStart");
+    start["session_id"] = SID.into();
+    start["_headers"]["x-cc-pid"] = "1000".into();
+    st.apply(&hook_from(start.clone()), 0);
+    st.apply(&fx_with("UserPromptSubmit", pid("1000")), 1);
+    st.apply(&fx_with("Stop", pid("1000")), 2);
+    // Resumed as pid 2000 before pid 1000's SessionEnd arrives.
+    start["_headers"]["x-cc-pid"] = "2000".into();
+    st.apply(&hook_from(start), 3);
+    assert!(!st.apply(&fx_with("SessionEnd", pid("1000")), 4));
+    let s = st.get(SID).unwrap();
+    assert_ne!(s.status, Status::Closed);
+    assert_eq!(s.pid, Some(2000));
+    // Its own end still closes it.
+    assert!(st.apply(&fx_with("SessionEnd", pid("2000")), 5));
+    assert_eq!(st.get(SID).unwrap().status, Status::Closed);
+}
+
 #[test]
 fn closed_sessions_stay_until_dismissed_or_pruned() {
     let mut st = Store::default();
@@ -572,7 +596,7 @@ fn closed_sessions_stay_until_dismissed_or_pruned() {
     st.apply(
         &fx_with(
             "SessionEnd.tab-closed",
-            serde_json::json!({"session_id": "a"}),
+            serde_json::json!({"session_id": "a", "_headers": {"x-cc-pid": "382308"}}),
         ),
         1_000,
     );
@@ -782,7 +806,7 @@ fn resuming_with_plain_claude_drops_the_old_process_identity() {
     st.apply(
         &fx_with(
             "SessionEnd.tab-closed",
-            serde_json::json!({"session_id": "a"}),
+            serde_json::json!({"session_id": "a", "_headers": {"x-cc-pid": "382308"}}),
         ),
         1_000,
     );
@@ -980,7 +1004,7 @@ fn only_removed_sessions_are_pruned() {
         st.apply(
             &fx_with(
                 "SessionEnd.tab-closed",
-                serde_json::json!({"session_id": id}),
+                serde_json::json!({"session_id": id, "_headers": {"x-cc-pid": "382308"}}),
             ),
             10,
         );
@@ -1019,7 +1043,7 @@ fn exit_removes_and_resuming_brings_back() {
     st.apply(
         &fx_with(
             "SessionEnd.tab-closed",
-            serde_json::json!({"session_id": "a"}),
+            serde_json::json!({"session_id": "a", "_headers": {"x-cc-pid": "382308"}}),
         ),
         3,
     );
@@ -1437,7 +1461,10 @@ fn idle_sessions_nothing_shows_are_ended() {
     assert!(st.take_idle_unwatched(70_000).is_empty(), "only once");
     // Its SessionEnd reads as idle, not "tab closed".
     st.apply(
-        &fx_with("SessionEnd", serde_json::json!({"session_id": "a"})),
+        &fx_with(
+            "SessionEnd",
+            serde_json::json!({"session_id": "a", "_headers": {"x-cc-pid": "4242"}}),
+        ),
         71_000,
     );
     assert_eq!(st.get("a").unwrap().closed_reason.as_deref(), Some("idle"));
@@ -1466,7 +1493,10 @@ fn closing_the_view_of_an_unprompted_session_ends_it_at_once() {
     assert_eq!(st.take_idle_unwatched(3_000).len(), 1);
     // Its SessionEnd removes the card.
     st.apply(
-        &fx_with("SessionEnd", serde_json::json!({"session_id": "n"})),
+        &fx_with(
+            "SessionEnd",
+            serde_json::json!({"session_id": "n", "_headers": {"x-cc-pid": "4242"}}),
+        ),
         3_500,
     );
     assert!(st.get("n").is_none());

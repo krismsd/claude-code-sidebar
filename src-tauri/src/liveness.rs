@@ -50,6 +50,12 @@ pub async fn run(ctx: Ctx) {
 /// Every few seconds, for sessions hosted in tmux: is a terminal showing them? (Closing a tab
 /// only detaches, so the card says when a session runs with nothing showing it.)
 pub async fn watch_attached(ctx: Ctx) {
+    // Starting (or restarting: an upgrade, a crash) closes the sidebar's own terminal window,
+    // which detaches every session it showed. None of them was left on purpose, so give the
+    // user time to open them again before anything counts as unwatched (2026-12-07: a
+    // reinstall ended three sessions 12 s after the new app started).
+    const STARTUP_GRACE: Duration = Duration::from_secs(5 * 60);
+    let started = std::time::Instant::now();
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(4)) => {}
@@ -73,6 +79,9 @@ pub async fn watch_attached(ctx: Ctx) {
         }
         // Nothing shows it and it has nothing to do: end it (SIGTERM, as End does). Its card
         // stays, closed and resumable; a click brings it back.
+        if started.elapsed() < STARTUP_GRACE {
+            continue;
+        }
         let idle = ctx.store.lock().unwrap().take_idle_unwatched(now_ms());
         for (distro, pid) in idle {
             let name = distro.unwrap_or_else(|| DEFAULT_DISTRO.into());

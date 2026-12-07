@@ -20,7 +20,7 @@ type Outcome =
 
 const OUTCOME_MESSAGE: Partial<Record<Outcome, string>> = {
   resumed: "Resuming in a new tab…",
-  reopened: "It was running in the background: opened in a new tab",
+  reopened: "It was still running in the background: opened it again",
   already_running:
     "This conversation is already running somewhere, so it wasn't resumed again. Its card updates when it next does something.",
   tab_not_found: "Couldn't find its terminal tab (is it running outside Windows Terminal?)",

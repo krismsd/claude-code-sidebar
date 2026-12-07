@@ -376,6 +376,15 @@ The user makes new projects by hand (terminal, `~/dev`, mkdir, `claudes`). Chose
 - [x] `claudes new [--no-git] <name> [claude args…]`, tried in the sandbox with a stub `claude`.
 - [x] Seen working on screen after release: form, then a session started in a new project (the user made one in ~/dev with git and a first prompt, 2026-12-07).
 
+## Fixes (2026-12-07): restart ended sessions
+
+Reinstalling ended three of the user's window-mode sessions, and left one running but unreachable (SPEC §3.14 "Restarts and resumes racing an end").
+
+- [x] No idle-unwatched reaping in the app's first 5 minutes.
+- [x] SessionEnd from an older PID is ignored (test `late_session_end_from_an_old_process_is_ignored`).
+- [x] A closed card whose conversation runs in our tmux reopens that session instead of "already running". The lookup was dry-run against the stuck session (found `cc-4d4d27`).
+- [ ] Seen after release: click the stuck card and it opens.
+
 ## Fixes (2026-11-30)
 
 - [x] A session that ran `scripts/release.sh` stayed "working" after its turn ended. The reinstall took the app down, `cc-hook`'s 15 s pause after a failed connect dropped the turn's `Stop`, and the `idle_prompt` a few minutes later was ignored. Now three layers: `cc-hook` lets `Stop`/`StopFailure`/`SessionEnd` skip the pause and retry detached for 45 s; the transcript watcher ends a mid-turn card when it sees Claude Code's turn-end records (`stop_hook_summary`, `turn_duration`), with the answer; and `idle_prompt` while working ends the turn. Shim tested with a fake app that came back after 5 s, and in a sandbox `claude -p` against a dead port (exited in 3 s, `Stop` and `SessionEnd` delivered once the listener started).

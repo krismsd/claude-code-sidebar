@@ -54,6 +54,18 @@ impl Store {
         {
             return false;
         }
+        // The end of a process the session has already moved on from: it was resumed while
+        // the old one was still exiting (ended by the sidebar, then clicked at once), and the
+        // old SessionEnd arrived after the new SessionStart. Applying it would close the card
+        // of a conversation that is running, and put the old PID back.
+        if matches!(hook.event, Event::SessionEnd { .. })
+            && let (Some(old), Some(Some(current))) =
+                (hook.meta.pid, self.sessions.get(id).map(|s| s.pid))
+            && old != current
+        {
+            log::info!("ignoring SessionEnd of {id} from old process {old} (now {current})");
+            return false;
+        }
         let s = self
             .sessions
             .entry(id.clone())

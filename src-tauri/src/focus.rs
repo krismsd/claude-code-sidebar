@@ -29,8 +29,12 @@ pub enum Outcome {
 /// window instead; resuming then returns the new tmux session's name for it.
 pub fn activate(s: &Session, cfg: &Config) -> (Outcome, Option<String>) {
     if s.status == Status::Closed {
-        if resumed_elsewhere(s, cfg) {
-            return (Outcome::AlreadyRunning, None);
+        match resumed_elsewhere(s, cfg) {
+            // Running in one of our tmux sessions (e.g. resumed while the card missed it, or
+            // the view closed): show that session instead of refusing.
+            Some(Some(name)) => return reopen(s, cfg, name),
+            Some(None) => return (Outcome::AlreadyRunning, None),
+            None => {}
         }
         return match resume(s, cfg) {
             Ok(hosted) => (Outcome::Resumed, hosted),
@@ -195,14 +199,51 @@ fn new_tag() -> String {
     format!("{:06x}", (nanos ^ (nanos >> 24)) as u32 & 0xff_ffff)
 }
 
-/// Is a Claude Code process already resuming this conversation in WSL?
-fn resumed_elsewhere(s: &Session, cfg: &Config) -> bool {
+/// Is a Claude Code process already resuming this conversation in WSL? None if not;
+/// Some(Some(tmux session)) if it runs in one of the sidebar's tmux sessions; Some(None) if it
+/// runs somewhere else (a plain terminal).
+fn resumed_elsewhere(s: &Session, cfg: &Config) -> Option<Option<String>> {
+    const SCRIPT: &str = r#"p=$(pgrep -f -- "$1" | head -n 1)
+[ -n "$p" ] || exit 1
+tmux -L cc-sidebar list-panes -a -F '#{pane_pid} #{session_name}' 2>/dev/null |
+  awk -v p="$p" '$1 == p { print $2; exit }'
+true"#;
     let distro = s.distro.as_deref().unwrap_or(&cfg.distro);
     let pattern = format!("^claude .*--resume {}", s.session_id);
-    crate::actions::hidden(&mut std::process::Command::new("wsl.exe"))
-        .args(["-d", distro, "-e", "pgrep", "-f", "--", &pattern])
+    let out = crate::actions::hidden(&mut std::process::Command::new("wsl.exe"))
+        .args(["-d", distro, "-e", "sh", "-c", SCRIPT, "sh", &pattern])
         .output()
-        .is_ok_and(|o| o.status.success())
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(parse_tmux_name(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// One of our tmux session names (`cc-<tag>`) from the script's output, if it printed one.
+fn parse_tmux_name(out: &str) -> Option<String> {
+    let name = out.trim();
+    (name.starts_with("cc-")
+        && name.len() > 3
+        && name[3..].chars().all(|c| c.is_ascii_alphanumeric()))
+    .then(|| name.to_string())
+}
+
+/// Show a closed card's conversation that turned out to be running in tmux session `name`:
+/// in "window" mode the caller opens it in the sidebar's window, otherwise in a new tab.
+fn reopen(s: &Session, cfg: &Config, name: String) -> (Outcome, Option<String>) {
+    log::info!("{} is running in {name}: reopening it", s.session_id);
+    if cfg.viewer() {
+        return (Outcome::Reopened, Some(name));
+    }
+    let mut running = s.clone();
+    running.tag = name.strip_prefix("cc-").map(String::from);
+    running.tmux = Some(name);
+    match attach_tab(&running, cfg) {
+        Ok(()) => (Outcome::Reopened, None),
+        Err(e) => {
+            log::warn!("attach {:?}: {e}", running.tmux);
+            (Outcome::Failed, None)
+        }
+    }
 }
 
 fn resume(s: &Session, cfg: &Config) -> Result<Option<String>, String> {
@@ -293,4 +334,18 @@ pub fn launch(
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmux_names_from_the_lookup() {
+        assert_eq!(parse_tmux_name("cc-4d4d27\n").as_deref(), Some("cc-4d4d27"));
+        assert_eq!(parse_tmux_name(""), None);
+        assert_eq!(parse_tmux_name("cc-"), None);
+        assert_eq!(parse_tmux_name("main"), None);
+        assert_eq!(parse_tmux_name("cc-x;y"), None);
+    }
 }

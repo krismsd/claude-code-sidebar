@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the sidebar, its peek window and the settings window",
+  "description": "Capability for the sidebar, its peek, settings, terminal and standup windows",
   "windows": [
     "main",
     "peek",
     "settings",
-    "term"
+    "term",
+    "standup"
   ],
   "permissions": [
     "core:default",

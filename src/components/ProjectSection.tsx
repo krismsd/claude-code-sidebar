@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Project, Session } from "../lib/types";
 import { SessionCard } from "./SessionCard";
@@ -198,6 +199,17 @@ export function ProjectSection({
               Set up tasks…
             </button>
           )}
+          <button
+            title="What you did here since the last working day, for your standup"
+            onClick={() => {
+              invoke("open_standup", { root, name: project?.name ?? root }).catch((e) =>
+                onMessage(String(e)),
+              );
+              closeMenu();
+            }}
+          >
+            Standup…
+          </button>
           <button onClick={() => (onShelve(root), closeMenu())}>Put in drawer</button>
           {visible.length > 0 && (
             <button

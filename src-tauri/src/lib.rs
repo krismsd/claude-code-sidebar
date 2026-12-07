@@ -24,6 +24,7 @@ mod recap;
 mod server;
 pub mod session;
 mod settings;
+mod standup;
 pub mod store;
 mod tasks;
 #[cfg(windows)]
@@ -52,6 +53,59 @@ async fn list_tasks(ctx: State<'_, Ctx>, root: String) -> Result<Vec<tasks::Task
         .ok_or("No tasks set up for this project (projects.toml).")?;
     let cfg = ctx.config.read().unwrap().clone();
     tasks::list(&cfg, &root, &tc).await
+}
+
+/// The last standup update made for a project over this period, if any (SPEC §3.20).
+#[tauri::command]
+fn cached_standup(root: String, since: String) -> Option<standup::Standup> {
+    standup::cached(&root, &since)
+}
+
+/// Write a project's standup update. Slow: it's a Claude call (~10 s).
+#[tauri::command]
+async fn make_standup(
+    ctx: State<'_, Ctx>,
+    root: String,
+    since: String,
+) -> Result<standup::Standup, String> {
+    let cfg = ctx.config.read().unwrap().clone();
+    standup::make(&cfg, &root, &since).await
+}
+
+/// The standup window (`index.html?view=standup`), one for all projects: opening it for
+/// another project switches it over. Async: see `open_settings`.
+#[tauri::command]
+async fn open_standup(app: tauri::AppHandle, root: String, name: String) -> Result<(), String> {
+    use tauri::Emitter;
+    if let Some(w) = app.get_webview_window("standup") {
+        let _ = app.emit_to("standup", "standup-project", (&root, &name));
+        let _ = w.set_title(&format!("Standup: {name}"));
+        let _ = w.unminimize();
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    let q = |v: &str| {
+        v.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    let url = format!(
+        "index.html?view=standup&root={}&name={}",
+        q(&root),
+        q(&name)
+    );
+    tauri::WebviewWindowBuilder::new(&app, "standup", tauri::WebviewUrl::App(url.into()))
+        .title(format!("Standup: {name}"))
+        .inner_size(560.0, 620.0)
+        .min_inner_size(380.0, 320.0)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Start a session in the project with the task as its first prompt.
@@ -709,6 +763,9 @@ pub fn run() {
             #[cfg(windows)]
             list_monitors,
             list_tasks,
+            cached_standup,
+            make_standup,
+            open_standup,
             open_projects_file,
             #[cfg(windows)]
             start_task,

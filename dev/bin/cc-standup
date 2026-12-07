@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""cc-standup: a standup update for one project (SPEC §3.20). Runs in WSL.
+
+    cc-standup <project root> <since YYYY-MM-DD> [--digest]
+
+Reads every Claude Code transcript under ~/.claude/projects whose sessions ran in the project
+(its folder, subfolders and worktrees) since local midnight of <since>, plus the user's commits
+in that time, and asks Claude (Sonnet, no tools, no MCP servers, no user settings, nothing
+saved) for a standup update. Loose ends come from git directly, not from the model: uncommitted
+changes and commits not on any remote.
+
+Prints JSON: {since, sessions, commits, done[], next[], blockers[], loose_ends[]}.
+--digest prints what would be sent to Claude instead, without calling it.
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+MAX_DIGEST = 120_000  # characters sent to Claude (~30k tokens)
+PROMPT_CHARS = 300
+ANSWER_CHARS = 700
+TS = re.compile(r'"timestamp":"([^"]+)"')
+
+
+def git(cwd, *args):
+    try:
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def encode(path):
+    """Claude Code's folder name for a cwd under ~/.claude/projects."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+_owner = {}
+
+
+def in_project(cwd, root):
+    """Whether a session's cwd belongs to the project: its folder, a subfolder, or a worktree."""
+    if not cwd:
+        return False
+    if cwd not in _owner:
+        common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if common:
+            _owner[cwd] = os.path.dirname(common.rstrip("/"))
+        else:  # folder gone (a removed worktree) or not a repo: go by the path
+            _owner[cwd] = None
+    owner = _owner[cwd]
+    if owner is not None:
+        return owner == root or cwd == root or cwd.startswith(root + "/")
+    return cwd == root or cwd.startswith(root + "/")
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(x.get("text", "") for x in content if isinstance(x, dict) and x.get("type") == "text")
+    return ""
+
+
+def clip(s, n):
+    s = re.sub(r"\s+", " ", s).strip()
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def local(ts):
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%a %H:%M")
+
+
+def read_session(path, since_utc, root):
+    """Turns of one transcript since `since_utc`: [(time, prompt, answer)], plus its title."""
+    turns, title, ai_title, cwd_ok = [], None, None, None
+    prompt = answer = None
+    first = last = None
+    with open(path, errors="replace") as f:
+        for line in f:
+            line = line.replace("\x00", "")
+            if '"custom-title"' in line or '"ai-title"' in line:
+                try:
+                    d = json.loads(line)
+                    title = d.get("customTitle") or title
+                    ai_title = d.get("aiTitle") or ai_title
+                except ValueError:
+                    pass
+                continue
+            m = TS.search(line)
+            if not m or m.group(1) < since_utc:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("isSidechain") or d.get("type") not in ("user", "assistant"):
+                continue
+            if cwd_ok is None and d.get("cwd"):
+                cwd_ok = in_project(d["cwd"], root)
+                if not cwd_ok:
+                    return None
+            ts = d.get("timestamp", "")
+            first = first or ts
+            last = ts
+            msg = d.get("message") or {}
+            if d["type"] == "user":
+                if d.get("isMeta") or d.get("isCompactSummary"):
+                    continue
+                t = text_of(msg.get("content")).strip()
+                if not t or t.startswith("<") or t.startswith("This session is being continued"):
+                    continue
+                if prompt is not None:
+                    turns.append((prompt[0], prompt[1], answer or ""))
+                prompt, answer = (ts, t), None
+            else:
+                t = text_of(msg.get("content")).strip()
+                if t:
+                    answer = t
+    if prompt is not None:
+        turns.append((prompt[0], prompt[1], answer or ""))
+    if not turns or not cwd_ok:
+        return None
+    return {"title": title or ai_title or "", "first": first, "last": last, "turns": turns}
+
+
+def repos(root):
+    """Git repos in the project: the root's own, ones under it that sessions ran in, and
+    first-level folders holding one (a project can be a folder of repos)."""
+    found = set()
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common:
+        found.add(os.path.dirname(common.rstrip("/")))
+    for owner in _owner.values():
+        if owner and (owner == root or owner.startswith(root + "/")):
+            found.add(owner)
+    try:
+        for e in os.scandir(root):
+            if e.is_dir() and os.path.exists(os.path.join(e.path, ".git")):
+                found.add(e.path)
+    except OSError:
+        pass
+    # A repo above the root (the project is a subfolder of it) still counts.
+    return sorted(found)
+
+
+def commits(root, since_local):
+    # Yours by name or email: commits are sometimes made with another address (a noreply one).
+    who = [w for w in (git(root, "config", "user.name"), git(root, "config", "user.email")) if w]
+    if not who:
+        return []
+    out = git(root, "log", "--all", "--no-merges", f"--since={since_local} 00:00",
+              *[f"--author={re.escape(w)}" for w in who], "--date=format:%a %H:%M", "--format=%h %ad %s")
+    return out.splitlines() if out else []
+
+
+def loose_ends(root):
+    """Uncommitted changes per worktree and branches with commits on no remote."""
+    out = []
+    has_remote = bool(git(root, "remote"))
+    trees = []
+    wt = git(root, "worktree", "list", "--porcelain") or ""
+    for block in wt.split("\n\n"):
+        path = branch = None
+        for l in block.splitlines():
+            if l.startswith("worktree "):
+                path = l[9:]
+            elif l.startswith("branch "):
+                branch = l[7:].removeprefix("refs/heads/")
+        if path and os.path.isdir(path):
+            trees.append((path, branch))
+    for path, branch in trees:
+        where = "" if path == root else f" in worktree {os.path.basename(path)}"
+        st = git(path, "status", "--porcelain")
+        if st:
+            lines = st.splitlines()
+            changed = sum(1 for l in lines if not l.startswith("??"))
+            new = len(lines) - changed
+            parts = []
+            if changed:
+                parts.append(f"{changed} changed file{'s' * (changed != 1)}")
+            if new:
+                parts.append(f"{new} untracked")
+            out.append(f"Uncommitted on {branch or 'detached HEAD'}{where}: {', '.join(parts)}")
+    if has_remote:
+        refs = git(root, "for-each-ref", "refs/heads", "--format=%(refname:short) %(committerdate:unix)") or ""
+        cutoff = datetime.now(timezone.utc).timestamp() - 14 * 86400
+        for l in refs.splitlines():
+            name, _, when = l.rpartition(" ")
+            if not name or not when.isdigit() or int(when) < cutoff:
+                continue
+            n = git(root, "rev-list", "--count", name, "--not", "--remotes")
+            if n and n != "0":
+                up = git(root, "rev-parse", "--abbrev-ref", f"{name}@{{upstream}}")
+                what = "not pushed" if up else "no remote branch"
+                out.append(f"{n} commit{'s' * (n != '1')} on {name} {what}")
+    return out
+
+
+def digest(root, since_local):
+    since_utc = datetime.fromisoformat(since_local).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    since_epoch = datetime.fromisoformat(since_local).timestamp()
+    base = os.path.expanduser("~/.claude/projects")
+    sessions = []
+    for d in glob.glob(os.path.join(base, encode(root) + "*")):
+        for p in glob.glob(os.path.join(d, "*.jsonl")):
+            try:
+                if os.path.getmtime(p) < since_epoch:
+                    continue
+            except OSError:
+                continue
+            s = read_session(p, since_utc, root)
+            if s:
+                sessions.append(s)
+    sessions.sort(key=lambda s: s["first"])
+    return sessions
+
+
+def render(root, since_local, sessions, cms, loose):
+    def build(answer_chars):
+        parts = [f"Project: {os.path.basename(root)}", f"Period: since {since_local} 00:00 local time (now {datetime.now().strftime('%a %Y-%m-%d %H:%M')})", ""]
+        for i, s in enumerate(sessions, 1):
+            parts.append(f"## Session {i}: {s['title'] or '(untitled)'} ({local(s['first'])} to {local(s['last'])})")
+            for ts, p, a in s["turns"]:
+                parts.append(f"- [{local(ts)}] User: {clip(p, PROMPT_CHARS)}")
+                if a and answer_chars:
+                    parts.append(f"  Claude: {clip(a, answer_chars)}")
+            parts.append("")
+        if cms:
+            parts += ["## My commits in this period (any branch)"] + [f"- {c}" for c in cms] + [""]
+        parts += ["## Loose ends found in git now"] + ([f"- {l}" for l in loose] or ["- none"])
+        return "\n".join(parts)
+
+    n = ANSWER_CHARS
+    text = build(n)
+    while len(text) > MAX_DIGEST and n > 0:
+        n = n // 2 if n > 100 else 0
+        text = build(n)
+    return text[-MAX_DIGEST:]
+
+
+SYSTEM = """You write a developer's update for their morning standup, from their Claude Code sessions and git history in one project. Write as the developer, first person, past tense for work done ("Fixed …", "Opened PR #12 …"), terse bullets someone can read out in under a minute. Group many small steps into one outcome; keep ticket keys, PR numbers and names that teammates know. Skip how Claude worked (tool calls, retries, reading files) and anything trivial. Only state what the material shows: don't invent results, plans or blockers.
+done: what got done or moved forward, most important first (at most 6). Each bullet one short line, at most about 20 words: the outcome, not the details.
+next: what's left to pick up, from unfinished work in the sessions and the loose ends (at most 4). Empty if nothing is evidently left.
+blockers: only things that wait on someone or something else (a review, an outage, a decision). Usually empty."""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "done": {"type": "array", "items": {"type": "string"}},
+        "next": {"type": "array", "items": {"type": "string"}},
+        "blockers": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["done", "next", "blockers"],
+}
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if len(args) != 2 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args[1]):
+        sys.exit("usage: cc-standup <project root> <since YYYY-MM-DD> [--digest]")
+    root, since = os.path.realpath(args[0]).rstrip("/") or "/", args[1]
+    sessions = digest(root, since)
+    cms, loose = [], []
+    found = repos(root)
+    for repo in found:
+        name = os.path.relpath(repo, root) if repo.startswith(root + "/") else os.path.basename(repo)
+        tag = f"{name}: " if len(found) > 1 else ""
+        cms += [tag + c for c in commits(repo, since)]
+        loose += [tag + l for l in loose_ends(repo)]
+    text = render(root, since, sessions, cms, loose)
+    if "--digest" in sys.argv:
+        print(text)
+        return
+    result = {"since": since, "sessions": len(sessions), "commits": len(cms),
+              "done": [], "next": [], "blockers": [], "loose_ends": loose}
+    if sessions or cms:
+        env = dict(os.environ, CC_SIDEBAR_INTERNAL="1")
+        r = subprocess.run(
+            ["claude", "-p", "--model", "sonnet", "--no-session-persistence", "--tools", "",
+             "--strict-mcp-config", "--setting-sources", "", "--system-prompt", SYSTEM,
+             "--output-format", "json", "--json-schema", json.dumps(SCHEMA)],
+            input=text, capture_output=True, text=True, env=env, timeout=280)
+        try:
+            out = json.loads(r.stdout)
+            so = out["structured_output"]
+            for k in ("done", "next", "blockers"):
+                result[k] = [str(x) for x in so.get(k, [])]
+        except (ValueError, KeyError, TypeError):
+            msg = (r.stderr or r.stdout).strip().splitlines()
+            sys.exit("cc-standup failed: " + (msg[-1] if msg else "no output from claude"))
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

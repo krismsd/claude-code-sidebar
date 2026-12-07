@@ -907,6 +907,14 @@ function Advanced({
           onChange={(e) => set("tasks_command", e.target.value)}
         />
       </Field>
+      <Field label="Standup updates" hint="One Sonnet call each time you ask for one.">
+        <input
+          type="text"
+          value={config.standup_command}
+          placeholder="off"
+          onChange={(e) => set("standup_command", e.target.value)}
+        />
+      </Field>
 
       <h2>Files</h2>
       <p className="muted intro">Everything here is saved to these files, comments kept.</p>

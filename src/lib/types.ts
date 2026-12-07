@@ -228,6 +228,7 @@ export interface Config {
   recap_min_interval_s: number;
   usage_command: string;
   tasks_command: string;
+  standup_command: string;
   autostart: boolean;
   session_mode: "terminal" | "tmux" | "window";
 }

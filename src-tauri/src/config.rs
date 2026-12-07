@@ -44,6 +44,8 @@ pub struct Config {
     pub usage_command: String,
     /// Lists a project's tasks via Claude + a claude.ai connector (SPEC §3.12), run inside WSL.
     pub tasks_command: String,
+    /// Writes a project's standup update via Claude (SPEC §3.20), run inside WSL ("" = off).
+    pub standup_command: String,
     /// Start cc-sidebar when you sign in to Windows (installed builds only).
     pub autostart: bool,
     /// Where sessions run: "terminal" (in a Windows Terminal tab, as plain `claude` would),
@@ -101,6 +103,7 @@ impl Default for Config {
             recap_min_interval_s: 30,
             usage_command: "cc-usage".into(),
             tasks_command: "cc-tasks".into(),
+            standup_command: "cc-standup".into(),
             autostart: false,
             session_mode: "terminal".into(),
         }
@@ -125,6 +128,7 @@ recap_command = "cc-recap" # Haiku recap after each turn, run inside WSL ("" to 
 recap_min_interval_s = 30  # at most one Haiku recap per session this often
 usage_command = "cc-usage" # usage limits: one tiny Fable call at startup and when stale ("" to skip)
 tasks_command = "cc-tasks" # lists project tasks via Claude + connectors (see projects.toml)
+standup_command = "cc-standup" # a project's standup update: one Sonnet call when you ask ("" to disable)
 autostart = false          # start cc-sidebar when you sign in to Windows
 session_mode = "terminal"  # "terminal", "tmux" (keeps running when the tab closes) or "window" (tmux, in the sidebar's own window)
 

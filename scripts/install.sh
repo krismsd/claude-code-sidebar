@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install cc-sidebar's WSL side (SPEC §5): the claudes wrapper, cc-hook shim and cc-recap into
+# Install cc-sidebar's WSL side (SPEC §5): the claudes wrapper, cc-hook shim and helper scripts into
 # ~/.local/bin, and cc-sidebar's hooks merged into ~/.claude/settings.json (backed up first;
 # other hooks and settings are kept). Safe to re-run.
 #   scripts/install.sh [--dry-run]
@@ -8,7 +8,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 bin="$HOME/.local/bin"
 dry=""; [ "${1:-}" = "--dry-run" ] && dry="--dry-run"
 
-for f in claudes cc-hook cc-recap cc-tasks cc-usage cc-progress; do
+for f in claudes cc-hook cc-recap cc-tasks cc-usage cc-progress cc-standup; do
   if [ -n "$dry" ]; then echo "would install $bin/$f"; else install -D -m 755 "$repo/dev/bin/$f" "$bin/$f"; fi
 done
 # cc-mcp served the removed to-do lists (SPEC §3.19).

@@ -359,6 +359,14 @@ Barely used (four items in two weeks), and the user-level MCP server loaded into
 
 - [x] Status band starts with `>_` while the session's process is alive (not dormant or closed); whether a view is open is deliberately not shown. An amber ↑ joins it when the process runs an older Claude Code than `claude` now starts (SPEC §3.3, §3.17). Versions come from the 30 s liveness call (`/proc/<pid>/exe`, `~/.local/bin/claude`), so no extra WSL calls and no hook change. No "restart on latest" action (the user's call).
 
+## M36: Standup update (2026-12-04)
+
+The user asked for a recap of a day across all sessions. On reflection, they want it per project, as their morning standup update (SPEC §3.20).
+
+- [x] `cc-standup` (WSL, Python): collects the project's transcripts, your commits and git loose ends for the period, and makes one Sonnet call with a JSON schema for done, next and blockers. Tried on two real projects (read-only): a day of 33 turns gives a 23k-character digest and an answer in about 7 s.
+- [x] `standup.rs` (`cached_standup`, `make_standup`, `open_standup`, kept in `standups.json`), `standup_command` setting, the standup window, and "Standup…" in the project menu. Periods and copy text are in `src/lib/standup.ts`, with tests.
+- [ ] Seen working on screen after release.
+
 ## Fixes (2026-11-30)
 
 - [x] A session that ran `scripts/release.sh` stayed "working" after its turn ended. The reinstall took the app down, `cc-hook`'s 15 s pause after a failed connect dropped the turn's `Stop`, and the `idle_prompt` a few minutes later was ignored. Now three layers: `cc-hook` lets `Stop`/`StopFailure`/`SessionEnd` skip the pause and retry detached for 45 s; the transcript watcher ends a mid-turn card when it sees Claude Code's turn-end records (`stop_hook_summary`, `turn_duration`), with the answer; and `idle_prompt` while working ends the turn. Shim tested with a fake app that came back after 5 s, and in a sandbox `claude -p` against a dead port (exited in 3 s, `Stop` and `SessionEnd` delivered once the listener started).

@@ -383,7 +383,7 @@ Reinstalling ended three of the user's window-mode sessions, and left one runnin
 - [x] No idle-unwatched reaping in the app's first 5 minutes.
 - [x] SessionEnd from an older PID is ignored (test `late_session_end_from_an_old_process_is_ignored`).
 - [x] A closed card whose conversation runs in our tmux reopens that session instead of "already running". The lookup was dry-run against the stuck session (found `cc-4d4d27`).
-- [ ] Seen after release: click the stuck card and it opens.
+- [x] Seen after release: click the stuck card and it opens (the log shows it reopening the stuck session two minutes after the release, 2026-12-07).
 
 ## Fixes (2026-11-30)
 

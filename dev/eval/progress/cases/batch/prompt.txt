@@ -1,0 +1,1 @@
+Convert every CSV in data/ to JSON with `./convert.sh <file>` (it takes about a second per file). Run it in the background and tell me when it's done.

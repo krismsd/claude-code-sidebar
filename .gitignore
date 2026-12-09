@@ -15,3 +15,4 @@ spikes/**/node_modules/
 .idea
 .DS_Store
 spikes/**/captured/
+__pycache__/

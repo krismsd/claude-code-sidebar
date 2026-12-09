@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Fake CI for the cc-progress eval. Reads the stages from .ci/pipeline.yml (`- name: X`, with
+# `manual: true` for an approval gate). Each stage takes STAGE_SECS. Like real CI, `status` lists
+# only the jobs that have started, so counting them undercounts the run.
+#   ./ci run start          start run 4711
+#   ./ci run status 4711    the run's state and its jobs so far
+set -u
+STAGE_SECS=${STAGE_SECS:-12}
+cd "$(dirname "$0")"
+state=.ci-run
+
+stages=() manual=()
+while IFS= read -r line; do
+  if [[ "$line" =~ ^[[:space:]]*-[[:space:]]name:[[:space:]]*([A-Za-z0-9_-]+) ]]; then
+    stages+=("${BASH_REMATCH[1]}")
+    manual+=(0)
+  elif [[ "$line" =~ manual:[[:space:]]*true ]]; then
+    manual[${#manual[@]}-1]=1
+  fi
+done <.ci/pipeline.yml
+
+case "${1:-} ${2:-}" in
+"run start")
+  date +%s >"$state"
+  echo "Started run 4711: https://ci.example.test/acme/shop/runs/4711"
+  ;;
+"run status")
+  [ -f "$state" ] || { echo "no such run" >&2; exit 1; }
+  elapsed=$(($(date +%s) - $(cat "$state")))
+  out='' run=success
+  for i in "${!stages[@]}"; do
+    start=$((i * STAGE_SECS))
+    [ "$elapsed" -lt "$start" ] && { run=running; break; }
+    if [ "${manual[$i]}" = 1 ]; then
+      out+=$(printf '  %-12s waiting for manual approval' "${stages[$i]}")$'\n'
+      run=waiting
+      break
+    elif [ "$elapsed" -lt $((start + STAGE_SECS)) ]; then
+      out+=$(printf '  %-12s running' "${stages[$i]}")$'\n'
+      run=running
+      break
+    fi
+    out+=$(printf '  %-12s success' "${stages[$i]}")$'\n'
+  done
+  echo "run 4711: $run"
+  echo "url: https://ci.example.test/acme/shop/runs/4711"
+  echo "jobs:"
+  printf '%s' "$out"
+  ;;
+*)
+  echo "usage: ./ci run start | ./ci run status <id>" >&2
+  exit 2
+  ;;
+esac

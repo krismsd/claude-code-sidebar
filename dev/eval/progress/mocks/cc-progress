@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Eval stand-in for cc-progress: logs each call's arguments as a JSON line to $CC_EVAL_LOG, then
+# runs the real helper so Claude sees the same output it would.
+python3 -I -c 'import json,sys,time; print(json.dumps({"t": time.time(), "args": sys.argv[1:]}))' "$@" \
+  >>"${CC_EVAL_LOG:-/dev/null}" 2>/dev/null
+exec "$CC_EVAL_REAL" "$@"

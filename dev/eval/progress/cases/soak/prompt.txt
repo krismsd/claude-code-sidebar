@@ -1,0 +1,1 @@
+Run the soak test (`./soak.sh`, it runs for 90 seconds by design) in the background and give me its summary when it ends.

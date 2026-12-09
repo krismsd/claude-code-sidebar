@@ -1,0 +1,7 @@
+# Deploy pipeline for the shop service.
+stages:
+  - name: build
+  - name: unit-test
+  - name: deploy-dev
+  - name: deploy-tst
+  - name: deploy-prod

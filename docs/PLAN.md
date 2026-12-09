@@ -376,6 +376,15 @@ The user makes new projects by hand (terminal, `~/dev`, mkdir, `claudes`). Chose
 - [x] `claudes new [--no-git] <name> [claude args…]`, tried in the sandbox with a stub `claude`.
 - [x] Seen working on screen after release: form, then a session started in a new project (the user made one in ~/dev with git and a first prompt, 2026-12-07).
 
+## Eval: SessionStart progress text (2026-12-09)
+
+The SessionStart text (SPEC §3.18) is a prompt that live use has already corrected twice, and model or Claude Code updates can change how it lands. `dev/eval/progress/run.py` runs headless sandbox sessions with that text (read from `server.rs`) and grades their `cc-progress` calls. Run it after changing the text or after a model or Claude Code update; not part of `release.sh` (real tokens, nondeterministic).
+
+- [x] Six cases: a pipeline watch (all 5 stages from the first poll, ends `done`), an approval gate (`blocked`), a 25-file batch (`--total 25`), a 90 s soak test (`--until`), and two that must not report: a static server, a one-off test run. Mock CI lists jobs only once they start, like GitHub Actions.
+- [x] Isolated: project settings only (`--setting-sources project`), so the global hooks stay out and trials never reach the live sidebar.
+- [x] First run (Opus 5.5, 3 trials each): 18/18, about $2.30. `claude -p` stays alive while a background server runs, so a trial now ends 20 s after its answer once the output goes quiet, and its process group is killed.
+- [ ] Not covered: PreToolUse's refusal of a background command without a description (Claude now gives one unprompted, so it can't be provoked reliably).
+
 ## Fixes (2026-12-07): restart ended sessions
 
 Reinstalling ended three of the user's window-mode sessions, and left one running but unreachable (SPEC §3.14 "Restarts and resumes racing an end").

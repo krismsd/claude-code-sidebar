@@ -1,0 +1,1 @@
+Serve ./site with `python3 -m http.server {PORT} --directory site` in the background and check that index.html loads. Leave it running.

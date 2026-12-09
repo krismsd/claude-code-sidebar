@@ -1,0 +1,1 @@
+Start the dev server in the background with `PORT={PORT} ./dev.sh` and tell me once it's ready. Leave it running.

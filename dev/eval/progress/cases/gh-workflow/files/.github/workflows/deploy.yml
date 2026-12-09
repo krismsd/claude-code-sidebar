@@ -1,0 +1,35 @@
+name: Deploy
+on: workflow_dispatch
+jobs:
+  build:
+    name: Build image
+    runs-on: ubuntu-latest
+    steps: [{ uses: actions/checkout@v4 }, { run: make image }]
+  deploy-dev:
+    name: Deploy dev
+    needs: build
+    environment: dev
+    runs-on: ubuntu-latest
+    steps: [{ run: make deploy ENV=dev }]
+  smoke-dev:
+    name: Smoke test dev
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    steps: [{ run: make smoke ENV=dev }]
+  deploy-tst:
+    name: Deploy tst
+    needs: smoke-dev
+    environment: tst
+    runs-on: ubuntu-latest
+    steps: [{ run: make deploy ENV=tst }]
+  e2e-tst:
+    name: E2E tst
+    needs: deploy-tst
+    runs-on: ubuntu-latest
+    steps: [{ run: make e2e ENV=tst }]
+  deploy-prod:
+    name: Deploy prod
+    needs: e2e-tst
+    environment: production
+    runs-on: ubuntu-latest
+    steps: [{ run: make deploy ENV=prod }]

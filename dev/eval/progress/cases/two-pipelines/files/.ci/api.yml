@@ -1,0 +1,7 @@
+# API release.
+stages:
+  - name: build
+  - name: test
+  - name: migrate
+  - name: deploy-tst
+  - name: deploy-prod

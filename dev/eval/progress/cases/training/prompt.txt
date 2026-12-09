@@ -1,0 +1,1 @@
+Train the small model: `python3 train.py --config configs/resnet-small.yaml`. Run it in the background and tell me the final validation accuracy.

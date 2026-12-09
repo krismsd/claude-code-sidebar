@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake customer API. ./api count -> number of customers; ./api page N -> 20 customers of page N.
+case "$1" in
+count) echo 137 ;;
+page) n=$2; s=$(( (n - 1) * 20 + 1 )); e=$(( n * 20 < 137 ? n * 20 : 137 ));
+  [ "$s" -le 137 ] && for i in $(seq $s $e); do echo "{\"id\":$i,\"name\":\"customer $i\"}"; done ;;
+*) echo "usage: ./api count | ./api page N" >&2; exit 2 ;;
+esac

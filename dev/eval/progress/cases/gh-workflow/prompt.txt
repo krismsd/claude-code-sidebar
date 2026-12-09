@@ -1,0 +1,1 @@
+Kick off a deploy with `gh workflow run deploy.yml` and keep an eye on the run in the background until it's finished. Let me know how it went.

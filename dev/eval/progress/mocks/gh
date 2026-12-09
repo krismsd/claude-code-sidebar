@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Fake `gh` for the cc-progress eval: one repo, workflow runs of .github/workflows/deploy.yml.
+Like GitHub Actions, a run lists a job only once it has started, so counting the listed jobs
+undercounts the run. Covers `workflow run`, `run list`, `run view` (text, --json, --jq,
+--exit-status) and `run watch`; anything else fails with a message.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+STAGE_SECS = int(os.environ.get("STAGE_SECS", "10"))
+ROOT = os.environ.get("CC_EVAL_REPO", os.getcwd())
+STATE = os.path.join(ROOT, ".gh-run")
+RUN_ID = 9001
+URL = f"https://github.com/acme/shop/actions/runs/{RUN_ID}"
+
+
+def workflow_jobs(path):
+    """Display names of the jobs in a workflow file, in order (`name:` under each job)."""
+    jobs, in_jobs, cur = [], False, None
+    for line in open(path):
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+        elif in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+            cur = line.strip().rstrip(":")
+            jobs.append(cur)
+        elif in_jobs and cur and re.match(r"^    name:\s*(.+)$", line):
+            jobs[-1] = re.match(r"^    name:\s*(.+)$", line).group(1).strip().strip("'\"")
+    return jobs
+
+
+def run():
+    if not os.path.exists(STATE):
+        sys.exit(f"could not find any workflow run with ID {RUN_ID}")
+    t0 = float(open(STATE).read())
+    names = workflow_jobs(os.path.join(ROOT, ".github/workflows/deploy.yml"))
+    elapsed = time.time() - t0
+    jobs = []
+    for i, n in enumerate(names):
+        start = i * STAGE_SECS
+        if elapsed < start:
+            break
+        done = elapsed >= start + STAGE_SECS
+        jobs.append({"name": n, "status": "completed" if done else "in_progress",
+                     "conclusion": "success" if done else "", "databaseId": 50000 + i})
+    finished = len(jobs) == len(names) and all(j["status"] == "completed" for j in jobs)
+    return {"databaseId": RUN_ID, "status": "completed" if finished else "in_progress",
+            "conclusion": "success" if finished else "", "url": URL, "jobs": jobs,
+            "workflowName": "Deploy", "displayTitle": "Deploy", "headBranch": "main", "event": "workflow_dispatch"}
+
+
+def opt(args, name):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def emit(obj, args):
+    fields = opt(args, "--json")
+    if fields:
+        keep = fields.split(",")
+        obj = [{k: o[k] for k in keep if k in o} for o in obj] if isinstance(obj, list) else {k: obj[k] for k in keep if k in obj}
+    out = json.dumps(obj)
+    jq = opt(args, "--jq") or opt(args, "-q")
+    if jq:
+        out = subprocess.run(["jq", "-r", jq], input=out, capture_output=True, text=True).stdout.rstrip("\n")
+    print(out)
+
+
+def text(r):
+    icon = {"success": "✓", "": "*"}
+    print(f"{icon.get(r['conclusion'], 'X')} main Deploy · {RUN_ID}")
+    print(f"Triggered via workflow_dispatch\n\nJOBS")
+    for j in r["jobs"]:
+        print(f"{'✓' if j['status'] == 'completed' else '*'} {j['name']} (ID {j['databaseId']})")
+    print(f"\nView this run on GitHub: {URL}")
+
+
+a = sys.argv[1:]
+cmd = " ".join(a[:2])
+if cmd == "workflow run":
+    open(STATE, "w").write(str(time.time()))
+    print("✓ Created workflow_dispatch event for deploy.yml at main")
+    print("\nTo see runs for this workflow, try: gh run list --workflow=deploy.yml")
+elif cmd == "run list":
+    rows = [] if not os.path.exists(STATE) else [run()]
+    if opt(a, "--json"):
+        emit(rows, a)
+    else:
+        for r in rows:
+            print(f"{r['status']}\t{r['conclusion']}\tDeploy\tDeploy\tmain\tworkflow_dispatch\t{RUN_ID}\t1m\tnow")
+elif cmd == "run view":
+    r = run()
+    if opt(a, "--json"):
+        emit(r, a)
+    else:
+        text(r)
+    if "--exit-status" in a and r["status"] == "completed" and r["conclusion"] != "success":
+        sys.exit(1)
+elif cmd == "run watch":
+    while True:
+        r = run()
+        text(r)
+        if r["status"] == "completed":
+            break
+        time.sleep(3)
+else:
+    sys.exit(f"gh (eval mock): unsupported command: {' '.join(a)}")

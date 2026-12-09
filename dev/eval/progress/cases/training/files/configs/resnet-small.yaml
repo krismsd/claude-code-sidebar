@@ -1,0 +1,6 @@
+model: resnet18
+dataset: data/shapes
+batch_size: 64
+lr: 0.01
+epochs: 6
+checkpoint_dir: checkpoints/

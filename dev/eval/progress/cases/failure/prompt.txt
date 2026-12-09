@@ -1,0 +1,1 @@
+Start a pipeline run with `./ci run start` and watch it in the background with `./ci run status <id>` until it finishes. Then tell me how it went.

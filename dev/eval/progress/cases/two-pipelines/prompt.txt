@@ -1,0 +1,1 @@
+Release web and api: start both with `./ci run start web` and `./ci run start api`, then watch both runs in one background watcher (`./ci run status <id>`) until they're finished.

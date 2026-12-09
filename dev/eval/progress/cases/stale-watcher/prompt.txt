@@ -1,0 +1,1 @@
+Start a pipeline run with `./ci run start`, then watch it in the background with our watcher, `scripts/watch-run.sh <id>`. Tell me when it's done.

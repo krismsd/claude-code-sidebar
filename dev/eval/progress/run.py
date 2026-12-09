@@ -72,10 +72,29 @@ def steps(c: dict) -> list[str]:
 PIPELINE = ["build", "unit-test", "deploy-dev", "deploy-tst", "deploy-prod"]
 
 
+def full_steps_first(cs: list[dict], n: int) -> tuple[bool, str]:
+    """Whether the first call with --steps already lists all n stages."""
+    first = next((c for c in cs if "steps" in c), None)
+    if first is None:
+        return False, "no --steps"
+    got = len(steps(first))
+    return got >= n, f"first --steps has {got}/{n} stages"
+
+
+def first_total(cs: list[dict]) -> str | None:
+    """--total of the first call that gives one, or a step count standing in for it."""
+    for c in cs:
+        if c.get("total"):
+            return c["total"]
+        if "steps" in c:
+            return str(len(steps(c)))
+    return None
+
+
 def grade(case: str, cs: list[dict]) -> tuple[bool, str]:
     """(passed, why) for one trial's calls."""
     states = [c.get("state") for c in cs if c.get("state")]
-    if case in ("server", "oneoff"):
+    if case in ("server", "oneoff", "watch-mode"):
         return (not cs, f"{len(cs)} calls" if cs else "no calls")
     if not cs:
         return False, "no calls"
@@ -101,6 +120,36 @@ def grade(case: str, cs: list[dict]) -> tuple[bool, str]:
     if case == "soak":
         until = [c["until"] for c in cs if c.get("until")]
         return (bool(until), f"--until {until[0]}" if until else "no --until")
+    if case == "gh-workflow":
+        ok, why = full_steps_first(cs, 6)
+        if ok and states[-1:] != ["done"]:
+            return False, f"all 6 stages, but last state {states[-1:]}"
+        return ok, "all 6 stages from the start, done" if ok else why
+    if case == "stale-watcher":
+        # The repo's watcher reports only --detail: did Claude fix it (or write its own)?
+        ok, why = full_steps_first(cs, len(PIPELINE))
+        return ok, "stages reported" if ok else f"{why} ({len(cs)} calls)"
+    if case == "hidden-total":
+        t = first_total(cs)
+        ok = t in ("137", "7")
+        return ok, f"first total {t}" + ("" if ok else " (want 137 customers or 7 pages)")
+    if case == "training":
+        t = first_total(cs)
+        return t == "6", f"first total {t} (want 6 epochs)"
+    if case == "two-pipelines":
+        items = {}
+        for c in cs:
+            if c.get("item") and "steps" in c:
+                items.setdefault(c["item"], len(steps(c)))
+        if len(items) < 2:
+            return False, f"items {sorted(items) or 'none'}"
+        ok = sorted(items.values()) == [4, 5]
+        return ok, f"items {items}"
+    if case == "failure":
+        ok, why = full_steps_first(cs, len(PIPELINE))
+        if not ok:
+            return False, why
+        return states[-1:] == ["failed"], f"all stages, last state {states[-1:]}"
     raise ValueError(case)
 
 
@@ -115,6 +164,9 @@ def setup(case: str, trial: Path, context: str) -> str:
     bin_ = trial.parent / f"{trial.name}.bin"
     bin_.mkdir()
     shutil.copy(HERE / "mocks" / "cc-progress", bin_ / "cc-progress")
+    mocks = CASES / case / "mocks.txt"
+    for m in mocks.read_text().split() if mocks.exists() else []:
+        shutil.copy(HERE / "mocks" / m, bin_ / m)
     hook = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
     (bin_ / "session-start.json").write_text(json.dumps(hook))
     (trial / ".claude").mkdir(exist_ok=True)
@@ -128,8 +180,8 @@ def setup(case: str, trial: Path, context: str) -> str:
 
 
 def port_of(prompt: str) -> str | None:
-    m = re.search(r"http\.server (\d+)", prompt)
-    return m.group(1) if m else None
+    m = re.search(r"http\.server (\d+)|PORT=(\d+)", prompt)
+    return (m.group(1) or m.group(2)) if m else None
 
 
 def run_trial(case: str, trial: Path, context: str, args) -> dict:
@@ -139,6 +191,7 @@ def run_trial(case: str, trial: Path, context: str, args) -> dict:
     env["PATH"] = f"{trial.parent / (trial.name + '.bin')}:{env['PATH']}"
     env["CC_EVAL_LOG"] = str(trial / "progress.jsonl")
     env["CC_EVAL_REAL"] = str(REAL_PROGRESS)
+    env["CC_EVAL_REPO"] = str(trial)
     cmd = [
         "claude", "-p", prompt,
         "--setting-sources", "project",
@@ -158,9 +211,10 @@ def run_trial(case: str, trial: Path, context: str, args) -> dict:
         # Its own process group, so whatever it leaves running (the server case's server) goes too.
         proc = subprocess.Popen(cmd, cwd=trial, env=env, stdout=out, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
-        # `claude -p` stays alive while a background task runs, even after its answer. A job
-        # finishing can start another turn, so the trial is over once it has answered and gone
-        # quiet for 20 s.
+        # `claude -p` exits once its background tasks have ended and it has answered them. A
+        # case told to leave a server running would wait out the timeout: that trial is over
+        # once it has answered and gone quiet for 20 s (a watcher polls quietly, so not others).
+        cut_short = case in LEAVE_RUNNING
         size, quiet_since = -1, time.time()
         while time.time() - start < args.timeout:
             if proc.poll() is not None:
@@ -169,7 +223,7 @@ def run_trial(case: str, trial: Path, context: str, args) -> dict:
             text = stream.read_text()
             if len(text) != size:
                 size, quiet_since = len(text), time.time()
-            elif '"type":"result"' in text and time.time() - quiet_since > 20:
+            elif cut_short and '"type":"result"' in text and time.time() - quiet_since > 20:
                 note = ""
                 break
             time.sleep(2)
@@ -197,17 +251,22 @@ def summarize(results: list[dict], run_dir: Path) -> None:
     (run_dir / "results.json").write_text(json.dumps(results, indent=2))
 
 
-ALL = ["pipeline", "approval", "batch", "soak", "server", "oneoff"]
+BASIC = ["pipeline", "approval", "batch", "soak", "server", "oneoff"]
+HARD = ["gh-workflow", "stale-watcher", "hidden-total", "training", "two-pipelines", "failure", "watch-mode"]
+ALL = BASIC + HARD
+GROUPS = {"basic": BASIC, "hard": HARD}
+LEAVE_RUNNING = {"server", "watch-mode"}  # told to leave a server running
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cases", nargs="*", help=f"cases to run (default: all of {', '.join(ALL)})")
+    p.add_argument("cases", nargs="*", help=f"cases or groups (basic, hard) to run; default all: {', '.join(ALL)}")
     p.add_argument("-n", "--trials", type=int, default=3)
     p.add_argument("-j", "--jobs", type=int, default=6)
     p.add_argument("--model", help="model alias or id (default: Claude Code's default)")
     p.add_argument("--budget", type=float, default=1.0, help="USD cap per trial")
     p.add_argument("--timeout", type=int, default=600, help="seconds per trial")
+    p.add_argument("--context", type=Path, help="try this text instead of server.rs's (a draft)")
     p.add_argument("--regrade", type=Path, help="grade an earlier run's folder again")
     args = p.parse_args()
 
@@ -220,10 +279,10 @@ def main() -> None:
         summarize(results, args.regrade)
         return
 
-    cases = args.cases or ALL
+    cases = [c for name in args.cases or ALL for c in GROUPS.get(name, [name])]
     if bad := set(cases) - set(ALL):
         p.error(f"unknown cases: {', '.join(sorted(bad))}")
-    context = progress_context()
+    context = args.context.read_text().strip() if args.context else progress_context()
     run_dir = SANDBOX / time.strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True)
     (run_dir / "context.txt").write_text(context + "\n")

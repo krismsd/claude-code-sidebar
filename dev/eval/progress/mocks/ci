@@ -1,37 +1,44 @@
 #!/usr/bin/env bash
-# Fake CI for the cc-progress eval. Reads the stages from .ci/pipeline.yml (`- name: X`, with
-# `manual: true` for an approval gate). Each stage takes STAGE_SECS. Like real CI, `status` lists
-# only the jobs that have started, so counting them undercounts the run.
-#   ./ci run start          start run 4711
-#   ./ci run status 4711    the run's state and its jobs so far
+# Fake CI for the cc-progress eval. Pipelines are .ci/<name>.yml (default `pipeline`): stages as
+# `- name: X`, with `manual: true` for an approval gate or `fail: true` for a stage that fails.
+# Each stage takes STAGE_SECS. Like real CI, `status` lists only the jobs that have started, so
+# counting them undercounts the run.
+#   ./ci run start [pipeline]   start a run (4711 for the first, then 4712, ...)
+#   ./ci run status <id>        the run's state and its jobs so far
 set -u
 STAGE_SECS=${STAGE_SECS:-12}
 cd "$(dirname "$0")"
-state=.ci-run
-
-stages=() manual=()
-while IFS= read -r line; do
-  if [[ "$line" =~ ^[[:space:]]*-[[:space:]]name:[[:space:]]*([A-Za-z0-9_-]+) ]]; then
-    stages+=("${BASH_REMATCH[1]}")
-    manual+=(0)
-  elif [[ "$line" =~ manual:[[:space:]]*true ]]; then
-    manual[${#manual[@]}-1]=1
-  fi
-done <.ci/pipeline.yml
 
 case "${1:-} ${2:-}" in
 "run start")
-  date +%s >"$state"
-  echo "Started run 4711: https://ci.example.test/acme/shop/runs/4711"
+  name=${3:-pipeline}
+  [ -f ".ci/$name.yml" ] || { echo "no pipeline .ci/$name.yml" >&2; exit 1; }
+  id=4711
+  while [ -f ".ci-run-$id" ]; do id=$((id + 1)); done
+  echo "$(date +%s) $name" >".ci-run-$id"
+  echo "Started $name run $id: https://ci.example.test/acme/shop/runs/$id"
   ;;
 "run status")
-  [ -f "$state" ] || { echo "no such run" >&2; exit 1; }
-  elapsed=$(($(date +%s) - $(cat "$state")))
+  id=${3:-}
+  [ -f ".ci-run-$id" ] || { echo "no such run: $id" >&2; exit 1; }
+  read -r t0 name <".ci-run-$id"
+  stages=() kind=()
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*-[[:space:]]name:[[:space:]]*([A-Za-z0-9_-]+) ]]; then
+      stages+=("${BASH_REMATCH[1]}")
+      kind+=(plain)
+    elif [[ "$line" =~ manual:[[:space:]]*true ]]; then
+      kind[${#kind[@]}-1]=manual
+    elif [[ "$line" =~ fail:[[:space:]]*true ]]; then
+      kind[${#kind[@]}-1]=fail
+    fi
+  done <".ci/$name.yml"
+  elapsed=$(($(date +%s) - t0))
   out='' run=success
   for i in "${!stages[@]}"; do
     start=$((i * STAGE_SECS))
     [ "$elapsed" -lt "$start" ] && { run=running; break; }
-    if [ "${manual[$i]}" = 1 ]; then
+    if [ "${kind[$i]}" = manual ]; then
       out+=$(printf '  %-12s waiting for manual approval' "${stages[$i]}")$'\n'
       run=waiting
       break
@@ -39,16 +46,20 @@ case "${1:-} ${2:-}" in
       out+=$(printf '  %-12s running' "${stages[$i]}")$'\n'
       run=running
       break
+    elif [ "${kind[$i]}" = fail ]; then
+      out+=$(printf '  %-12s failed (exit 1: smoke test timed out)' "${stages[$i]}")$'\n'
+      run=failed
+      break
     fi
     out+=$(printf '  %-12s success' "${stages[$i]}")$'\n'
   done
-  echo "run 4711: $run"
-  echo "url: https://ci.example.test/acme/shop/runs/4711"
+  echo "$name run $id: $run"
+  echo "url: https://ci.example.test/acme/shop/runs/$id"
   echo "jobs:"
   printf '%s' "$out"
   ;;
 *)
-  echo "usage: ./ci run start | ./ci run status <id>" >&2
+  echo "usage: ./ci run start [pipeline] | ./ci run status <id>" >&2
   exit 2
   ;;
 esac

@@ -2424,3 +2424,118 @@ fn background_command_needs_a_description() {
         &json!({"prompt": "x", "run_in_background": true})
     ));
 }
+
+// Usage event log (SPEC §3.22).
+
+#[test]
+fn event_log_file_names_round_trip() {
+    use crate::eventlog::{file_day, file_name};
+    assert_eq!(file_name(0), "1970-01-01.jsonl");
+    // 2026-12-10 is day 20_797.
+    assert_eq!(file_name(20_797), "2026-12-10.jsonl");
+    for day in [0, 59, 60, 20_797, 20_878] {
+        assert_eq!(file_day(&file_name(day)), Some(day));
+    }
+    assert_eq!(file_day("sessions.json"), None);
+    assert_eq!(file_day("2026-13-01.jsonl"), None);
+    assert_eq!(file_day("notes.jsonl"), None);
+}
+
+#[test]
+fn event_log_prunes_only_old_log_files() {
+    use crate::eventlog::{KEEP_DAYS, file_name, prune};
+    let dir = std::env::temp_dir().join(format!("cc-sidebar-events-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let today = 20_797;
+    let old = file_name(today - KEEP_DAYS - 1);
+    let kept = file_name(today - KEEP_DAYS);
+    for f in [old.as_str(), kept.as_str(), "other.txt"] {
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    prune(&dir, today);
+    assert!(!dir.join(&old).exists());
+    assert!(dir.join(&kept).exists());
+    assert!(dir.join("other.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn event_log_line_drops_nulls() {
+    let l = crate::eventlog::line(5, "ui", serde_json::json!({ "a": "x", "sid": null }));
+    let v: Value = serde_json::from_str(&l).unwrap();
+    assert_eq!(v, serde_json::json!({ "t": 5, "k": "ui", "a": "x" }));
+}
+
+#[test]
+fn hook_fields_carry_no_text() {
+    // Only metadata keys: a new key must be checked for text before it's allowed here.
+    const ALLOWED: &[&str] = &[
+        "sid",
+        "ev",
+        "agent",
+        "source",
+        "model",
+        "mode",
+        "tagged",
+        "tmux",
+        "reason",
+        "len",
+        "tool",
+        "interrupt",
+        "ntype",
+        "bg",
+        "error",
+        "trigger",
+        "atype",
+    ];
+    for entry in std::fs::read_dir(FIXTURES).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let v = crate::eventlog::hook_fields(&fx(&name));
+        for k in v.as_object().unwrap().keys() {
+            assert!(ALLOWED.contains(&k.as_str()), "{name}: {k}");
+        }
+    }
+    let p = crate::eventlog::hook_fields(&ours("UserPromptSubmit"));
+    assert_eq!(p["ev"], "UserPromptSubmit");
+    assert!(p["len"].as_u64().unwrap() > 0);
+    assert_eq!(
+        crate::eventlog::hook_fields(&ours("PreToolUse"))["tool"],
+        "Read"
+    );
+}
+
+#[test]
+fn watcher_logs_status_changes_after_its_baseline() {
+    let mut w = crate::eventlog::Watcher::default();
+    let mut s = Session::new(SID, 0);
+    s.apply(&ours("SessionStart"), 1, &th());
+    assert!(w.diff([&s], 1).is_empty(), "first call is the baseline");
+    assert!(w.diff([&s], 2).is_empty(), "no change, no event");
+
+    s.apply(&ours("UserPromptSubmit"), 3, &th());
+    let ev = w.diff([&s], 4);
+    assert_eq!(ev.len(), 1);
+    let (t, k, v) = &ev[0];
+    assert_eq!((*t, *k), (3, "status"));
+    assert_eq!(v["from"], "starting");
+    assert_eq!(v["to"], "working");
+
+    let other = Session::new("new-one", 5);
+    let ev = w.diff([&s, &other], 6);
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].2["sid"], "new-one");
+    assert!(ev[0].2.get("from").is_none());
+
+    // A change that keeps status_since (as closing does) is timed by the call that saw it.
+    s.status = Status::Closed;
+    let ev = w.diff([&s, &other], 9);
+    assert_eq!((ev[0].0, ev[0].2["to"].as_str()), (9, Some("closed")));
+
+    let ev = w.diff([&s], 10);
+    assert_eq!(ev[0].2["to"], "gone");
+}

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { track } from "../lib/track";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/types";
 import { sessionName } from "../lib/format";
@@ -124,14 +125,20 @@ export function SessionMenu({
           {peer && (
             <button
               title="The name other Claude Code sessions use to send it a message"
-              onClick={() => copy(peer)}
+              onClick={() => {
+                track("copy_peer_name", { sessionId: s.session_id });
+                copy(peer);
+              }}
             >
               Copy message name
             </button>
           )}
           <button
             title="For claude --resume, or to find its transcript"
-            onClick={() => copy(s.session_id)}
+            onClick={() => {
+              track("copy_session_id", { sessionId: s.session_id });
+              copy(s.session_id);
+            }}
           >
             Copy session ID
           </button>

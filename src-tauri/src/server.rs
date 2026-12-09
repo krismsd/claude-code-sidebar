@@ -202,6 +202,11 @@ impl Drop for HoldGuard {
         let mut store = self.ctx.store.lock().unwrap();
         store.permission_holdable(&self.session_id, false);
         if !self.answered {
+            // Claude Code dropped the connection: answered "No" (or Esc) in the terminal.
+            crate::eventlog::record(
+                "hold",
+                serde_json::json!({ "sid": self.session_id, "by": "terminal_no" }),
+            );
             store.permission_released(&self.session_id, now_ms());
         }
         drop(store);
@@ -259,12 +264,14 @@ async fn hook(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> String
         && background_without_description(tool_name, tool_input)
     {
         log::info!("refused a background command without a description");
+        crate::eventlog::record("refused", crate::eventlog::hook_fields(&hook));
         return refuse(NO_DESCRIPTION);
     }
     let applied = ctx.store.lock().unwrap().apply(&hook, now_ms());
     if !applied {
         return String::new();
     }
+    crate::eventlog::record("hook", crate::eventlog::hook_fields(&hook));
     publish(&ctx);
     announce(&ctx);
     refresh_project(&ctx, &hook);
@@ -326,8 +333,23 @@ async fn hook(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> String
             seq,
             answered: false,
         };
+        let held = std::time::Instant::now();
         let answer = tokio::time::timeout(PERMISSION_HOLD, rx).await;
         guard.answered = true;
+        crate::eventlog::record(
+            "hold",
+            serde_json::json!({
+                "sid": id,
+                "ms": held.elapsed().as_millis() as u64,
+                "by": match &answer {
+                    Ok(Ok(true)) => "card_allow",
+                    Ok(Ok(false)) => "card_deny",
+                    // Approved in the terminal (PermissionApproved) or replaced by a newer hold.
+                    Ok(Err(_)) => "released",
+                    Err(_) => "timeout",
+                },
+            }),
+        );
         return match answer {
             Ok(Ok(allow)) => {
                 ctx.store.lock().unwrap().permission_answered(&id, now_ms());
@@ -602,11 +624,16 @@ pub async fn run(ctx: Ctx) {
 pub async fn ticker(ctx: Ctx) {
     let mut last = String::new();
     let mut last_projects = String::new();
+    let mut watcher = crate::eventlog::Watcher::default();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (json, projects) = {
             let mut store = ctx.store.lock().unwrap();
-            store.tick(now_ms());
+            let now = now_ms();
+            store.tick(now);
+            for (t, k, v) in watcher.diff(store.ordered(), now) {
+                crate::eventlog::record_at(t, k, v);
+            }
             (
                 serde_json::to_string(&store.snapshot()).unwrap_or_default(),
                 serde_json::to_string(store.projects()).unwrap_or_default(),

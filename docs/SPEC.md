@@ -327,6 +327,21 @@ For the user's morning standup: what they did in one project since the last work
 - **Copy:** plain text, "Since Thu 3 Dec:" followed by • bullets, then "Next:", then "Blockers: none" or the list. `code` spans stay as backticks, which chat apps render.
 - **Kept:** the last update per project is saved in `standups.json`, so reopening the window for the same period shows it without a new call. A period with nothing saved is asked for straight away, because opening the window is the request. `standup_command` (default `cc-standup`, "" to turn it off).
 
+### 3.21 Usage event log (2026-12-10)
+
+To learn from the user's own use: which features earn their place, how quickly they get back to a session that waits on them, how they work with Claude Code, and where the sidebar misbehaves. Analytics stay local; no external service (nothing leaves the machine).
+
+- **Where:** `%APPDATA%\cc-sidebar\events\YYYY-MM-DD.jsonl` (UTC days), one JSON object per line, files older than 90 days deleted at startup and at day rollover (`eventlog.rs`). Best effort: a write error never affects the app.
+- **Metadata only:** never prompt, answer, command, file or error text. A prompt is logged as its length. `hook_fields` is checked against an allow-list of keys in the tests; a new key must be checked for text before it's added. Project roots and session ids are logged (local only).
+- **Every line:** `t` (ms since the epoch), `k` (kind), then fields. Kinds:
+  - `hook`: each applied hook event. `ev`, `sid`, plus `tool`, `source`/`model`/`mode`/`tagged`/`tmux` (SessionStart), `reason` (SessionEnd), `len`/`model`/`mode` (UserPromptSubmit), `ntype`, `bg` (running background tasks at Stop), `error` (StopFailure, cut to 40 chars), `trigger`, `atype`, `agent` (inside a subagent). `refused` is the same for a background command refused for having no description.
+  - `status`: a session's status changed, from any cause (hooks, timers, liveness), timed by its `status_since`. `from`, `to` (`gone` when it left the store), `proj`, `why` (closed reason). `read`/`unread`: the card's unread flag changed. Found by comparing each second's sessions with the last (`Watcher`); sessions restored at startup are the baseline, not news.
+  - `ui`: a sidebar action, `a` = command name (`activate`, `peek`, `answer_permission`, `session_action`, `jump_hotkey`, `set_collapsed`, `save_settings` with the names of changed settings, …). Actions on a session add what they found: `st`, `for_ms` (time in that status, i.e. how long it had waited), `unread`, `proj`; `activate` adds the focus `outcome`. Frontend-only actions (PR and job links, the board link, copies) come through the `track` command as `fe:<name>`.
+  - `hold`: how a held permission request ended: `card_allow`, `card_deny`, `terminal_no`, `released` (approved in the terminal), `timeout`, with `ms` held.
+  - `haiku`: a Haiku recap call: `ms`, `ok`, `err` (exit, spawn, timeout, unparseable), `bg`.
+  - `app`: `start` (with `ver`) and `quit`.
+- **Analysis** (next, M38 phase 2): a `cc-insights` script in WSL that loads the log (plus transcript metadata for history before it) into DuckDB, for ad-hoc questions in a session and a weekly report. An in-app view only for numbers that prove worth checking.
+
 ## 4. Testing denials
 
 Prefer a harmless, deterministic trigger: add a test-only auto-mode rule in `dev/hooks.json` (see the "Configure auto mode" docs) that denies any command containing `CC_SIDEBAR_DENY_TEST`, then ask the test session to run `echo CC_SIDEBAR_DENY_TEST`. Verified in S4: the `autoMode.soft_deny` prose rule (read from `--settings`) denies it and emits `PermissionDenied`. It is a classifier judgement, not a regex, but it fired reliably. A plain `permissions.deny` match does not emit `PermissionDenied`.

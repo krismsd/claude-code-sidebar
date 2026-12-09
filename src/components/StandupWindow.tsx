@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { track } from "../lib/track";
 import { codeSpans, periods, standupText, type Standup } from "../lib/standup";
 
 const params = new URLSearchParams(window.location.search);
@@ -80,6 +81,7 @@ export function StandupWindow() {
   const label = choices.find((c) => c.since === since)?.label ?? `Since ${since}`;
   const copy = () => {
     if (!result) return;
+    track("copy_standup");
     navigator.clipboard.writeText(standupText(result, label)).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);

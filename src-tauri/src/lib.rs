@@ -12,6 +12,7 @@ mod cache;
 mod config;
 #[cfg(windows)]
 mod desktop;
+mod eventlog;
 pub mod events;
 #[cfg(windows)]
 mod focus;
@@ -34,7 +35,32 @@ mod tests;
 mod ui;
 mod usage;
 
+use serde_json::json;
 use server::{Ctx, Shared};
+
+/// Log a sidebar action on a session, with what it found (status, wait, unread).
+fn ui_session(ctx: &Ctx, action: &str, session_id: &str, extra: serde_json::Value) {
+    let mut v = ctx
+        .store
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .map(|s| eventlog::session_fields(s, server::now_ms()))
+        .unwrap_or_else(|| json!({ "sid": session_id }));
+    if let (serde_json::Value::Object(m), serde_json::Value::Object(x)) = (&mut v, extra) {
+        m.extend(x);
+    }
+    eventlog::ui(action, v);
+}
+
+/// Actions the frontend alone handles (links, copies, menus), logged by name.
+#[tauri::command]
+fn track(action: String, session_id: Option<String>, root: Option<String>) {
+    eventlog::ui(
+        &format!("fe:{}", events::truncate(&action, 40)),
+        json!({ "sid": session_id, "proj": root }),
+    );
+}
 
 #[tauri::command]
 fn get_state(ctx: State<'_, Ctx>) -> server::UiState {
@@ -52,7 +78,13 @@ async fn list_tasks(ctx: State<'_, Ctx>, root: String) -> Result<Vec<tasks::Task
         .cloned()
         .ok_or("No tasks set up for this project (projects.toml).")?;
     let cfg = ctx.config.read().unwrap().clone();
-    tasks::list(&cfg, &root, &tc).await
+    let started = std::time::Instant::now();
+    let r = tasks::list(&cfg, &root, &tc).await;
+    eventlog::ui(
+        "list_tasks",
+        json!({ "proj": root, "ms": started.elapsed().as_millis() as u64, "ok": r.is_ok() }),
+    );
+    r
 }
 
 /// The last standup update made for a project over this period, if any (SPEC §3.20).
@@ -69,7 +101,13 @@ async fn make_standup(
     since: String,
 ) -> Result<standup::Standup, String> {
     let cfg = ctx.config.read().unwrap().clone();
-    standup::make(&cfg, &root, &since).await
+    let started = std::time::Instant::now();
+    let r = standup::make(&cfg, &root, &since).await;
+    eventlog::ui(
+        "make_standup",
+        json!({ "proj": root, "since": since, "ms": started.elapsed().as_millis() as u64, "ok": r.is_ok() }),
+    );
+    r
 }
 
 /// The standup window (`index.html?view=standup`), one for all projects: opening it for
@@ -77,6 +115,7 @@ async fn make_standup(
 #[tauri::command]
 async fn open_standup(app: tauri::AppHandle, root: String, name: String) -> Result<(), String> {
     use tauri::Emitter;
+    eventlog::ui("open_standup", json!({ "proj": root }));
     if let Some(w) = app.get_webview_window("standup") {
         let _ = app.emit_to("standup", "standup-project", (&root, &name));
         let _ = w.set_title(&format!("Standup: {name}"));
@@ -117,6 +156,7 @@ async fn start_task(
     root: String,
     task: tasks::Task,
 ) -> Result<(), String> {
+    eventlog::ui("start_task", json!({ "proj": root }));
     let cfg = ctx.config.read().unwrap().clone();
     let overrides = ctx.overrides.read().unwrap().clone();
     let name = ctx
@@ -201,6 +241,7 @@ fn term_close(ctx: State<'_, Ctx>, views: State<'_, term::Views>, name: String) 
 #[tauri::command]
 fn open_projects_file(app: tauri::AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    eventlog::ui("open_projects_file", json!({}));
     let path = project::Overrides::path().ok_or("no APPDATA")?;
     if !path.exists() {
         let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -215,6 +256,12 @@ fn open_projects_file(app: tauri::AppHandle) -> Result<(), String> {
 /// transcript right away; open ones when they close.
 #[tauri::command]
 fn rename_session(ctx: State<'_, Ctx>, session_id: String, name: String) {
+    ui_session(
+        &ctx,
+        "rename",
+        &session_id,
+        json!({ "clear": name.is_empty() }),
+    );
     let closed = ctx.store.lock().unwrap().rename(&session_id, &name);
     server::publish(&ctx);
     if closed.is_some() {
@@ -230,6 +277,7 @@ fn peek_show(
     session_id: String,
     top: f64,
 ) -> Result<(), String> {
+    ui_session(&ctx, "peek", &session_id, json!({}));
     let left = ctx.config.read().unwrap().edge.eq_ignore_ascii_case("left");
     peek::show(&app, &session_id, top, left)
 }
@@ -247,6 +295,10 @@ fn peek_hide(app: tauri::AppHandle) {
 /// Minimise session cards to their title bar, or expand them.
 #[tauri::command]
 fn set_minimized(ctx: State<'_, Ctx>, session_ids: Vec<String>, minimized: bool) {
+    eventlog::ui(
+        "set_minimized",
+        json!({ "n": session_ids.len(), "minimized": minimized }),
+    );
     if ctx
         .store
         .lock()
@@ -261,6 +313,7 @@ fn set_minimized(ctx: State<'_, Ctx>, session_ids: Vec<String>, minimized: bool)
 /// is ended with everything it started (the card asks first when that loses work).
 #[tauri::command]
 async fn remove_session(ctx: State<'_, Ctx>, session_id: String) -> Result<(), String> {
+    ui_session(&ctx, "remove_session", &session_id, json!({}));
     let s = {
         let mut store = ctx.store.lock().unwrap();
         store.set_removed(&session_id, true);
@@ -279,6 +332,7 @@ async fn remove_session(ctx: State<'_, Ctx>, session_id: String) -> Result<(), S
 
 #[tauri::command]
 fn move_project(ctx: State<'_, Ctx>, root: String, to: usize) {
+    eventlog::ui("move_project", json!({ "proj": root, "to": to }));
     if ctx.store.lock().unwrap().move_project(&root, to) {
         server::publish(&ctx);
     }
@@ -286,6 +340,7 @@ fn move_project(ctx: State<'_, Ctx>, root: String, to: usize) {
 
 #[tauri::command]
 fn set_shelved(ctx: State<'_, Ctx>, root: String, shelved: bool) {
+    eventlog::ui("set_shelved", json!({ "proj": root, "shelved": shelved }));
     if ctx.store.lock().unwrap().set_shelved(&root, shelved) {
         server::publish(&ctx);
     }
@@ -293,6 +348,7 @@ fn set_shelved(ctx: State<'_, Ctx>, root: String, shelved: bool) {
 
 #[tauri::command]
 fn set_session_order(ctx: State<'_, Ctx>, root: String, ids: Vec<String>) {
+    eventlog::ui("set_session_order", json!({ "proj": root }));
     if ctx.store.lock().unwrap().set_session_order(&root, ids) {
         server::publish(&ctx);
     }
@@ -302,6 +358,7 @@ fn set_session_order(ctx: State<'_, Ctx>, root: String, ids: Vec<String>) {
 /// drop its sessions. A new session there brings it back.
 #[tauri::command]
 async fn remove_project(ctx: State<'_, Ctx>, root: String) -> Result<(), String> {
+    eventlog::ui("remove_project", json!({ "proj": root }));
     let running = ctx.store.lock().unwrap().running_in_project(&root);
     let mut unended = 0;
     #[cfg(windows)]
@@ -330,6 +387,13 @@ async fn remove_project(ctx: State<'_, Ctx>, root: String) -> Result<(), String>
 
 #[tauri::command]
 fn dismiss_alert(ctx: State<'_, Ctx>, session_id: String, alert_id: u64) {
+    let kind = ctx.store.lock().unwrap().get(&session_id).and_then(|s| {
+        s.alerts
+            .iter()
+            .find(|a| a.id == alert_id)
+            .map(|a| serde_json::to_value(a.kind).unwrap_or_default())
+    });
+    ui_session(&ctx, "dismiss_alert", &session_id, json!({ "alert": kind }));
     ctx.store
         .lock()
         .unwrap()
@@ -339,6 +403,7 @@ fn dismiss_alert(ctx: State<'_, Ctx>, session_id: String, alert_id: u64) {
 
 #[tauri::command]
 fn dismiss_session(ctx: State<'_, Ctx>, session_id: String) {
+    ui_session(&ctx, "dismiss_session", &session_id, json!({}));
     if ctx.store.lock().unwrap().dismiss_session(&session_id) {
         server::publish(&ctx);
     }
@@ -347,7 +412,17 @@ fn dismiss_session(ctx: State<'_, Ctx>, session_id: String) {
 /// The terminal window shows this session and has focus: the user has read it.
 #[tauri::command]
 fn session_seen(ctx: State<'_, Ctx>, session_id: String) {
+    // What it was before this marked it read.
+    let found = ctx
+        .store
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .map(|s| eventlog::session_fields(s, server::now_ms()));
     if ctx.store.lock().unwrap().seen(&session_id) {
+        if let Some(v) = found {
+            eventlog::ui("seen_in_window", v);
+        }
         server::publish(&ctx);
     }
 }
@@ -367,22 +442,35 @@ async fn activate_session(
         .get(&session_id)
         .cloned()
         .ok_or("unknown session")?;
+    let found = eventlog::session_fields(&session, server::now_ms());
     if ctx.store.lock().unwrap().seen(&session_id) {
         server::publish(&ctx);
     }
     let cfg = ctx.config.read().unwrap().clone();
+    let log = |outcome: &str| {
+        let mut v = found.clone();
+        v["outcome"] = outcome.into();
+        eventlog::ui("activate", v);
+    };
     // "window" mode: open tmux sessions show in the sidebar's own terminal window.
     if cfg.viewer()
         && session.status != session::Status::Closed
         && let Some(name) = &session.tmux
     {
-        term::show(&app, name, &session.session_id).map_err(|e| e.to_string())?;
+        let r = term::show(&app, name, &session.session_id).map_err(|e| e.to_string());
+        log(if r.is_ok() { "window" } else { "window_failed" });
+        r?;
         return Ok(focus::Outcome::Focused);
     }
     let (outcome, hosted) =
         tauri::async_runtime::spawn_blocking(move || focus::activate(&session, &cfg))
             .await
             .map_err(|e| e.to_string())?;
+    log(serde_json::to_value(&outcome)
+        .ok()
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .unwrap_or("?"));
     show_hosted(&app, hosted, &session_id)?;
     Ok(outcome)
 }
@@ -404,6 +492,13 @@ fn jump_to_waiting(ctx: &Ctx) {
             .min_by_key(|s| s.status_since)
             .cloned()
     };
+    eventlog::ui(
+        "jump_hotkey",
+        target
+            .as_ref()
+            .map(|s| eventlog::session_fields(s, server::now_ms()))
+            .unwrap_or_else(|| json!({ "none": true })),
+    );
     if let Some(s) = target {
         let cfg = ctx.config.read().unwrap().clone();
         if cfg.viewer()
@@ -438,6 +533,12 @@ fn register_hotkey(app: &tauri::AppHandle, ctx: &Ctx) {
 
 #[tauri::command]
 fn answer_permission(ctx: State<'_, Ctx>, session_id: String, allow: bool) -> Result<(), String> {
+    ui_session(
+        &ctx,
+        "answer_permission",
+        &session_id,
+        json!({ "allow": allow }),
+    );
     server::answer_permission(&ctx, &session_id, allow)
 }
 
@@ -450,6 +551,12 @@ async fn session_action(
     session_id: String,
     action: String,
 ) -> Result<(), String> {
+    ui_session(
+        &ctx,
+        "session_action",
+        &session_id,
+        json!({ "action": action }),
+    );
     let s = ctx
         .store
         .lock()
@@ -485,6 +592,7 @@ async fn session_action(
 #[cfg(windows)]
 #[tauri::command]
 fn project_action(ctx: State<'_, Ctx>, root: String, action: String) -> Result<(), String> {
+    eventlog::ui("project_action", json!({ "proj": root, "action": action }));
     let distro = ctx.config.read().unwrap().distro.clone();
     match action.as_str() {
         "folder" => actions::open_folder_at(&distro, &root),
@@ -515,6 +623,7 @@ async fn new_session(
     ctx: State<'_, Ctx>,
     path: String,
 ) -> Result<(), String> {
+    eventlog::ui("new_session", json!({ "proj": path }));
     let (cfg, overrides) = (
         ctx.config.read().unwrap().clone(),
         ctx.overrides.read().unwrap().clone(),
@@ -535,6 +644,7 @@ fn track_project(ctx: State<'_, Ctx>, path: String) -> Result<String, String> {
         ctx.overrides.read().unwrap().clone(),
     );
     let p = actions::project_at(&path, &cfg, &overrides)?;
+    eventlog::ui("track_project", json!({ "proj": p.root }));
     let name = p.name.clone();
     ctx.store.lock().unwrap().track(p, server::now_ms());
     server::publish(&ctx);
@@ -559,6 +669,10 @@ async fn create_project(
     start: bool,
     prompt: String,
 ) -> Result<String, String> {
+    eventlog::ui(
+        "create_project",
+        json!({ "git": git, "start": start, "prompt": !prompt.trim().is_empty() }),
+    );
     let (cfg, overrides) = (
         ctx.config.read().unwrap().clone(),
         ctx.overrides.read().unwrap().clone(),
@@ -645,6 +759,7 @@ async fn pick_folder(app: tauri::AppHandle, ctx: State<'_, Ctx>) -> Result<Optio
 
 #[tauri::command]
 fn set_collapsed(app: tauri::AppHandle, ctx: State<'_, Ctx>, collapsed: bool) {
+    eventlog::ui("set_collapsed", json!({ "collapsed": collapsed }));
     peek::hide(&app);
     server::set_collapsed(&ctx, collapsed);
 }
@@ -653,6 +768,7 @@ fn set_collapsed(app: tauri::AppHandle, ctx: State<'_, Ctx>, collapsed: bool) {
 /// watcher then applies.
 #[tauri::command]
 fn set_window(mode: Option<String>, monitor: Option<usize>) -> Result<(), String> {
+    eventlog::ui("set_window", json!({ "mode": mode, "monitor": monitor }));
     if let Some(m) = mode {
         config::set_value("mode", &format!("\"{m}\""))?;
     }
@@ -670,6 +786,7 @@ fn list_monitors() -> Vec<appbar::Monitor> {
 
 #[tauri::command]
 fn open_settings_file(app: tauri::AppHandle) {
+    eventlog::ui("open_settings_file", json!({}));
     let _ = config::Config::load(); // creates the file if it doesn't exist yet
     if let Some(p) = config::path() {
         use tauri_plugin_opener::OpenerExt;
@@ -681,6 +798,7 @@ fn open_settings_file(app: tauri::AppHandle) {
 /// window built from a synchronous command can deadlock.
 #[tauri::command]
 async fn open_settings(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    eventlog::ui("open_settings", json!({ "tab": tab }));
     show_settings(&app, tab.as_deref()).map_err(|e| e.to_string())
 }
 
@@ -731,6 +849,22 @@ fn save_settings(config: config::Config, projects: Vec<project::Override>) -> Re
     }
     settings::validate(&config)?;
     settings::validate_projects(&projects)?;
+    // Which settings changed (names only), to see which ones get used.
+    let old = serde_json::to_value(config::Config::load()).unwrap_or_default();
+    let new = serde_json::to_value(&config).unwrap_or_default();
+    let changed: Vec<&String> = new
+        .as_object()
+        .map(|n| {
+            n.iter()
+                .filter(|(k, v)| old.get(*k) != Some(*v))
+                .map(|(k, _)| k)
+                .collect()
+        })
+        .unwrap_or_default();
+    eventlog::ui(
+        "save_settings",
+        json!({ "changed": changed, "projects": projects.len() }),
+    );
     settings::save_projects(&projects)?;
     settings::save_config(&config)
 }
@@ -791,6 +925,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             get_state,
+            track,
             set_collapsed,
             set_window,
             open_settings_file,
@@ -853,6 +988,13 @@ pub fn run() {
             pick_folder
         ])
         .setup(move |app| {
+            if let Some(dir) = config::dir() {
+                eventlog::init(dir.join("events"));
+            }
+            eventlog::record(
+                "app",
+                json!({ "a": "start", "ver": env!("CARGO_PKG_VERSION") }),
+            );
             let window = app.get_webview_window("main").expect("main window");
             let hwnd = window.hwnd()?.0 as isize;
             let cfg = config::Config::load();
@@ -910,12 +1052,15 @@ pub fn run() {
                     "collapse" => {
                         let ctx = app.state::<Ctx>();
                         let collapsed = ctx.prefs.lock().unwrap().collapsed;
+                        eventlog::ui("tray_collapse", json!({ "collapsed": !collapsed }));
                         server::set_collapsed(&ctx, !collapsed);
                     }
                     "settings" => {
+                        eventlog::ui("tray_settings", json!({}));
                         let _ = show_settings(app, None);
                     }
                     "quit" => {
+                        eventlog::record("app", json!({ "a": "quit" }));
                         // Give the reserved space back first, so desktop icons can be restored.
                         #[cfg(windows)]
                         appbar::release(windows::Win32::Foundation::HWND(

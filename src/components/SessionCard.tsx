@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import type { Alert, Background, PullRequest, Session } from "../lib/types";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { track } from "../lib/track";
 import {
   answerBody,
   cacheState,
@@ -399,7 +400,10 @@ function PrLine({
       title={tip}
       onClick={(e) => {
         e.stopPropagation();
-        if (pr.url) void openUrl(pr.url);
+        if (pr.url) {
+          track("open_pr");
+          void openUrl(pr.url);
+        }
       }}
     >
       <span className="card-pr-name">
@@ -518,7 +522,10 @@ function JobLine({
               <button
                 className="card-job-link"
                 title={p.url}
-                onClick={stop(() => void openUrl(p.url!))}
+                onClick={stop(() => {
+                  track("open_job_link");
+                  void openUrl(p.url!);
+                })}
               >
                 ↗
               </button>

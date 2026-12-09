@@ -208,19 +208,34 @@ impl Recapper {
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let started = std::time::Instant::now();
+        let note = |err: Option<&str>| {
+            crate::eventlog::record(
+                "haiku",
+                serde_json::json!({
+                    "sid": id,
+                    "ms": started.elapsed().as_millis() as u64,
+                    "ok": err.is_none(),
+                    "err": err,
+                    "bg": commands.len(),
+                }),
+            )
+        };
         let out = match tokio::time::timeout(TIMEOUT, cmd.output()).await {
             Ok(Ok(o)) if o.status.success() => o,
             Ok(Ok(o)) => {
                 let err = String::from_utf8_lossy(&o.stderr);
                 log::warn!("recap {id}: exit {:?}: {}", o.status.code(), err.trim());
+                note(Some("exit"));
                 return false;
             }
             Ok(Err(e)) => {
                 log::warn!("recap {id}: {e}");
+                note(Some("spawn"));
                 return false;
             }
             Err(_) => {
                 log::warn!("recap {id}: timed out");
+                note(Some("timeout"));
                 return false;
             }
         };
@@ -231,9 +246,11 @@ impl Recapper {
         }
         let Some(mut recap) = parse(&text) else {
             log::warn!("recap {id}: unparseable output: {}", text.trim());
+            note(Some("unparseable"));
             return false;
         };
         log::info!("recap {id} in {:.1}s", started.elapsed().as_secs_f32());
+        note(None);
         if let Some(b) = &recap.background
             && b.len() == commands.len()
         {

@@ -376,6 +376,15 @@ The user makes new projects by hand (terminal, `~/dev`, mkdir, `claudes`). Chose
 - [x] `claudes new [--no-git] <name> [claude args…]`, tried in the sandbox with a stub `claude`.
 - [x] Seen working on screen after release: form, then a session started in a new project (the user made one in ~/dev with git and a first prompt, 2026-12-07).
 
+## M38: Usage analytics (2026-12-10)
+
+The user wants insights from their own use (chat 2026-12-09): the sidebar's value (time from a session waiting to them acting), which features are used, how they work with Claude Code, and reliability. Local only, metadata only (approved). Questions: response latency and the sidebar's part in it; feature use (focus, approve/deny, peek, strip, PRs, standups, menus, settings); concurrency, denials, cache lapses and time per project; health (wrong closes, focus failures, Haiku cost and latency).
+
+- [x] Phase 1: event log (SPEC §3.21): `eventlog.rs`, hooks in `server::hook`, status changes in the ticker, actions in the commands, frontend `track`, permission-hold outcomes, Haiku calls. Tests: file names and pruning, the allow-list of hook keys over every fixture, the status watcher.
+- [x] Released (2026-12-10): the installed app writes `app`, `hook` and `status` lines. `ui` lines are still to be seen once the user uses the sidebar (not clicked in tests: the cards are real sessions).
+- [ ] Phase 2: `cc-insights` (DuckDB over the log and transcript metadata); first report once there are about two weeks of data.
+- [ ] Phase 3, only if wanted: an in-app view for the numbers the user keeps checking.
+
 ## Eval: SessionStart progress text (2026-12-09)
 
 The SessionStart text (SPEC §3.18) is a prompt that live use has already corrected twice, and model or Claude Code updates can change how it lands. `dev/eval/progress/run.py` runs headless sandbox sessions with that text (read from `server.rs`) and grades their `cc-progress` calls. Run it after changing the text or after a model or Claude Code update; not part of `release.sh` (real tokens, nondeterministic).

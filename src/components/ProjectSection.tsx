@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { track } from "../lib/track";
 import type { Project, Session } from "../lib/types";
 import { SessionCard } from "./SessionCard";
 import { TasksPanel } from "./TasksPanel";
@@ -182,6 +183,7 @@ export function ProjectSection({
             <button
               title={board}
               onClick={() => {
+                track("open_board", { root });
                 openUrl(board).catch((e) => onMessage(`Couldn't open the board: ${e}`));
                 closeMenu();
               }}

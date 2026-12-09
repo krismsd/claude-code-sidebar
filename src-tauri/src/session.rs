@@ -813,9 +813,9 @@ impl Session {
         if let Some(dir) = c
             .scratchpad_dir
             .as_deref()
-            .and_then(|d| d.strip_suffix("/scratchpad"))
+            .and_then(|d| tasks_dir(d, &self.session_id, self.transcript_path.as_deref()))
         {
-            self.tasks_dir = Some(format!("{dir}/tasks"));
+            self.tasks_dir = Some(dir);
         }
         if let Some(cwd) = &c.cwd {
             match start_dir(cwd, self.transcript_path.as_deref()) {
@@ -1438,6 +1438,21 @@ impl Session {
             _ => 2,
         }
     }
+}
+
+/// Where Claude Code writes a session's background task output (`<id>.output`), from the
+/// scratchpad the hooks report. Up to 2.1.33x both sat in
+/// `/tmp/claude-<uid>/<project>/<session>/`; since then the scratchpad is
+/// `/tmp/claude-<uid>/s/<hash>/scratchpad` while the output stays in
+/// `/tmp/claude-<uid>/<project>/<session>/tasks`, `<project>` being the transcript's folder.
+/// None when it can't be told (no transcript yet): the transcript scan finds it later.
+pub fn tasks_dir(scratchpad: &str, session_id: &str, transcript: Option<&str>) -> Option<String> {
+    let dir = scratchpad.strip_suffix("/scratchpad")?;
+    let Some(root) = dir.rsplit_once('/')?.0.strip_suffix("/s") else {
+        return Some(format!("{dir}/tasks"));
+    };
+    let project = transcript?.rsplit('/').nth(1).filter(|p| !p.is_empty())?;
+    Some(format!("{root}/{project}/{session_id}/tasks"))
 }
 
 /// Names found in a transcript (JSONL text): the latest title Claude Code recorded (a

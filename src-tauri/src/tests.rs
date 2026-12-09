@@ -158,6 +158,28 @@ fn internal_helper_agents_are_ignored() {
 }
 
 #[test]
+fn task_output_folder_in_both_scratchpad_layouts() {
+    use crate::session::tasks_dir;
+    let sid = "a838de69-6b5a-4597-9500-e9cb64de9bfb";
+    let transcript =
+        format!("/home/user/.claude/projects/-home-user-cc-sidebar-sandbox-delta/{sid}.jsonl");
+    // Up to 2.1.33x: tasks/ next to the scratchpad.
+    assert_eq!(
+        tasks_dir(&format!("/tmp/claude-1000/-p/{sid}/scratchpad"), sid, None).as_deref(),
+        Some(format!("/tmp/claude-1000/-p/{sid}/tasks").as_str())
+    );
+    // 2.1.340: the scratchpad moved under s/<hash>; the output stayed by project and session.
+    let new = "/tmp/claude-1000/s/241964802484/scratchpad";
+    assert_eq!(
+        tasks_dir(new, sid, Some(&transcript)).as_deref(),
+        Some(format!("/tmp/claude-1000/-home-user-cc-sidebar-sandbox-delta/{sid}/tasks").as_str())
+    );
+    // No transcript yet: unknown, left to the transcript scan.
+    assert_eq!(tasks_dir(new, sid, None), None);
+    assert_eq!(tasks_dir("/tmp/x", sid, None), None);
+}
+
+#[test]
 fn stop_with_background_tasks() {
     let mut s = Session::new(SID, 0);
     // A background agent counts as an agent, not a background command.

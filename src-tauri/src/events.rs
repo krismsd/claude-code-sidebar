@@ -51,8 +51,8 @@ pub struct Common {
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// `/tmp/claude-<uid>/<project>/<session>/scratchpad`: background tasks write their output
-    /// next to it, in `tasks/<id>.output`.
+    /// The session's scratchpad, from which `session::tasks_dir` finds where background tasks
+    /// write their output (`tasks/<id>.output`).
     #[serde(default)]
     pub scratchpad_dir: Option<String>,
     /// Set when the hook fires inside a subagent (its tool calls, permission requests): the

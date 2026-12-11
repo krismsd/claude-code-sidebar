@@ -376,6 +376,17 @@ The user makes new projects by hand (terminal, `~/dev`, mkdir, `claudes`). Chose
 - [x] `claudes new [--no-git] <name> [claude args…]`, tried in the sandbox with a stub `claude`.
 - [x] Seen working on screen after release: form, then a session started in a new project (the user made one in ~/dev with git and a first prompt, 2026-12-07).
 
+## M39: Photo inbox (2026-12-11)
+
+Getting a phone photo into a session (SPEC §3.22). The user asked for it for a session that needs photos as part of its work.
+
+- [x] `photo.rs`: inbox state (requests, photos, expiry), 6 unit tests; phone listener on the Tailscale address (port 47822) with the token page; `/photo/wait`, `/photo/file`, `/photo/list` on the hook server.
+- [x] Phone page (`photo_page.html`): waiting requests, camera and library, client-side resize, upload.
+- [x] `cc-photo` in `dev/bin`, installed by `install.sh` (uninstall.sh now also removes it and `cc-standup`); SessionStart sentence.
+- [x] Card band with QR; Settings → General → Phone photos (link, QR, Copy link, New link); `photo_inbox` setting.
+- [x] Tested (2026-12-11), installed build: both listeners up (loopback, Tailscale), a wrong token is a 404, a non-image is a 415. A sandbox `claude -p` asked to "get" a photo ran `cc-photo --for 'the test card'` in the background on its own (from the SessionStart text), and the session's saved state showed the wait. An upload over the Tailscale address went to it, and the session read "PURPLE GIRAFFE 42" from it. Found and fixed: `cc-photo` parsed the reply with a grep that assumed key order, and `json!` sorts keys (it now parses with Python). Two photos in one upload come back as two paths; `--latest 2` and `--timeout` work.
+- [x] Tried by the user on their phone (2026-12-11): one photo via the QR code in Settings, then four in one send via the card's 📷 band QR button. They arrived as one batch, upright, scaled to 1802×2400 (0.4–1.1 MB each), and this session read them. Still unseen: the Settings section and the band in a screenshot (the user saw both).
+
 ## M38: Usage analytics (2026-12-10)
 
 The user wants insights from their own use (chat 2026-12-09): the sidebar's value (time from a session waiting to them acting), which features are used, how they work with Claude Code, and reliability. Local only, metadata only (approved). Questions: response latency and the sidebar's part in it; feature use (focus, approve/deny, peek, strip, PRs, standups, menus, settings); concurrency, denials, cache lapses and time per project; health (wrong closes, focus failures, Haiku cost and latency).

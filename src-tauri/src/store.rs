@@ -429,6 +429,19 @@ impl Store {
             .retain(|_, s| !(s.status == Status::Closed && s.is_unused()));
     }
 
+    /// Show which sessions wait for a photo. Returns whether anything changed.
+    pub fn set_photo_waits(&mut self, waits: &HashMap<String, crate::photo::PhotoWait>) -> bool {
+        let mut changed = false;
+        for (id, s) in self.sessions.iter_mut() {
+            let w = waits.get(id).cloned();
+            if s.photo_wait != w {
+                s.photo_wait = w;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn get(&self, session_id: &str) -> Option<&Session> {
         self.sessions.get(session_id)
     }

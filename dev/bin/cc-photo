@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# cc-photo: get a photo from the user's phone into this session (cc-sidebar SPEC §3.22).
+# Waits until the user sends one from the cc-sidebar photo page, saves it and prints its path
+# (one line per photo). Meant to run as a background command: Claude reads the paths it prints.
+#
+#   cc-photo [--for 'what to photograph'] [--timeout 15m] [--out DIR]
+#   cc-photo --latest [N]      the newest N photos already sent (default 1)
+#
+# Exit codes: 0 photos saved, 1 timed out or failed, 2 bad usage.
+set -u
+port="${CC_SIDEBAR_PORT:-47821}"
+what= timeout=15m out="${TMPDIR:-/tmp}/cc-photos" latest=
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --for) what="${2:-}"; shift 2 ;;
+  --for=*) what="${1#*=}"; shift ;;
+  --timeout) timeout="${2:-}"; shift 2 ;;
+  --timeout=*) timeout="${1#*=}"; shift ;;
+  --out) out="${2:-}"; shift 2 ;;
+  --out=*) out="${1#*=}"; shift ;;
+  --latest)
+    latest=1
+    shift
+    case "${1:-}" in [0-9]*) latest="$1"; shift ;; esac
+    ;;
+  -h | --help) usage; exit 0 ;;
+  *) echo "cc-photo: unknown argument $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+# 15m, 1h, 90s, 1h30m or plain seconds.
+secs() {
+  local s="$1" total=0 n
+  [[ "$s" =~ ^[0-9]+$ ]] && { echo "$s"; return; }
+  while [[ "$s" =~ ^([0-9]+)([hms])(.*)$ ]]; do
+    n="${BASH_REMATCH[1]}"
+    case "${BASH_REMATCH[2]}" in h) n=$((n * 3600)) ;; m) n=$((n * 60)) ;; esac
+    total=$((total + n))
+    s="${BASH_REMATCH[3]}"
+  done
+  [ -z "$s" ] && [ "$total" -gt 0 ] && echo "$total"
+}
+limit=$(secs "$timeout") || true
+[ -n "$limit" ] || { echo "cc-photo: bad --timeout '$timeout' (e.g. 15m, 1h, 90s)" >&2; exit 2; }
+
+case "${CC_SIDEBAR_HOST:-}" in tmux | terminal | window | none) unset CC_SIDEBAR_HOST ;; esac
+host="${CC_SIDEBAR_HOST:-$(ip route show default 2>/dev/null | awk '{print $3; exit}')}"
+[ -n "$host" ] || { echo "cc-photo: can't find the Windows host address" >&2; exit 1; }
+api="http://$host:$port/photo"
+
+mkdir -p "$out" || exit 1
+
+# Save each photo (a JSON list of {id, ext}, or {"photos": [...]}) and print its path.
+fetch() {
+  local ids
+  ids=$(printf '%s' "$1" | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin)
+for p in d["photos"] if isinstance(d, dict) else d:
+    f = p["id"] + "." + p["ext"]
+    if re.fullmatch(r"[A-Za-z0-9-]+\.[a-z]+", f):
+        print(f)' 2>/dev/null)
+  [ -n "$ids" ] || return 1
+  local f ok=1
+  for f in $ids; do
+    if curl -s --fail --max-time 60 -o "$out/$f" "$api/file/$f"; then
+      echo "$out/$f"
+      ok=0
+    else
+      echo "cc-photo: couldn't download $f" >&2
+    fi
+  done
+  return $ok
+}
+
+if [ -n "$latest" ]; then
+  list=$(curl -s --fail --connect-timeout 2 --max-time 10 "$api/list?n=$latest") || {
+    echo "cc-photo: cc-sidebar isn't reachable" >&2
+    exit 1
+  }
+  fetch "$list" || { echo "cc-photo: no photos in the inbox" >&2; exit 1; }
+  exit 0
+fi
+
+request="r$(date +%s%N | tail -c 10)$RANDOM"
+body=$(
+  W="$what" S="${CLAUDE_CODE_SESSION_ID:-}" R="$request" python3 -c '
+import json, os
+print(json.dumps({"request": os.environ["R"], "session_id": os.environ["S"] or None,
+                  "for": os.environ["W"] or None}))'
+) || exit 1
+
+echo "Waiting for a photo${what:+ of $what}: send it from the cc-sidebar photo page on your phone." >&2
+end=$(($(date +%s) + limit))
+fails=0
+while [ "$(date +%s)" -lt "$end" ]; do
+  resp=$(printf '%s' "$body" | curl -s --connect-timeout 2 --max-time 40 -w '\n%{http_code}' \
+    -H 'Content-Type: application/json' --data-binary @- "$api/wait")
+  code=${resp##*$'\n'}
+  resp=${resp%$'\n'*}
+  case "$code" in
+  200)
+    fails=0
+    if printf '%s' "$resp" | grep -q '"id":'; then
+      fetch "$resp" && exit 0
+      exit 1
+    fi
+    ;;
+  503)
+    echo "cc-photo: $resp" >&2
+    exit 1
+    ;;
+  *)
+    # App restarting (a release): keep trying for a minute.
+    fails=$((fails + 1))
+    [ "$fails" -ge 30 ] && { echo "cc-photo: cc-sidebar isn't reachable" >&2; exit 1; }
+    sleep 2
+    ;;
+  esac
+done
+echo "cc-photo: no photo after $timeout" >&2
+exit 1

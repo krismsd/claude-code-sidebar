@@ -103,6 +103,8 @@ export interface Session {
   /** A compaction since the last request (e.g. Claude Code's idle compaction). */
   compacted: Compacted | null;
   /** Pull requests the session opened. */
+  /** It waits for a photo from the phone (SPEC §3.22). */
+  photo_wait: PhotoWait | null;
   prs: PullRequest[];
 }
 
@@ -232,6 +234,7 @@ export interface Config {
   autostart: boolean;
   session_mode: "terminal" | "tmux" | "window";
   projects_dir: string;
+  photo_inbox: boolean;
 }
 
 export interface TasksConfig {
@@ -296,4 +299,20 @@ export interface Progress {
   until: number | null;
   /** When `until` was given: the countdown's start. */
   since: number | null;
+}
+
+/** A session's pending `cc-photo` request (SPEC §3.22). */
+export interface PhotoWait {
+  what: string | null;
+  since: number;
+}
+
+/** The phone page's link (`photo_link`). */
+export interface PhotoLink {
+  enabled: boolean;
+  url: string | null;
+  /** The URL as a QR code. */
+  svg: string | null;
+  /** Why there's no URL. */
+  note: string | null;
 }

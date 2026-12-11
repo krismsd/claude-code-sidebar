@@ -82,6 +82,7 @@ function session(over: Partial<Session> = {}): Session {
     unread: false,
     cache: null,
     compacted: null,
+    photo_wait: null,
     prs: [],
     ...over,
   };

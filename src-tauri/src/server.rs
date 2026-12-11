@@ -40,6 +40,8 @@ pub struct Ctx {
     pub usage: Arc<Mutex<Option<crate::usage::Usage>>>,
     /// Check tmux attachments now rather than at the next tick (a view was closed).
     pub recheck: Arc<tokio::sync::Notify>,
+    /// Photo inbox (SPEC §3.22).
+    pub photos: crate::photo::Shared,
 }
 
 static HOLD_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -81,6 +83,13 @@ already exists: if it reports less (only --detail, say), update it before runnin
 A job that runs for a known time (a \
 recording, a soak test, a timed wait) gets a countdown: add `--until +30m` (its expected duration) \
 on its first call. Not for servers or one-off commands.";
+
+/// SessionStart context: how to ask the user for a photo (SPEC §3.22).
+const PHOTO_CONTEXT: &str = "When you need a photo from the user (something physical, another \
+screen, a paper document), run `cc-photo --for 'what to photograph'` as a background command and \
+tell them to send it from the cc-sidebar photo page on their phone (the 📷 line on this session's \
+card has a QR code to open it). When it exits it prints the saved file paths, one per line: read \
+them. `cc-photo --latest` fetches the newest photo they already sent.";
 
 pub fn now_ms() -> Ms {
     SystemTime::now()
@@ -298,9 +307,14 @@ async fn hook(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> String
         backfill_names(&ctx);
         // Tell Claude how to report a background job's progress (SPEC §3.18). Sent on every
         // start, compaction included, so it survives compaction.
+        let context = if ctx.config.read().unwrap().photo_inbox {
+            format!("{PROGRESS_CONTEXT}\n\n{PHOTO_CONTEXT}")
+        } else {
+            PROGRESS_CONTEXT.to_string()
+        };
         return serde_json::json!({ "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": PROGRESS_CONTEXT,
+            "additionalContext": context,
         } })
         .to_string();
     }
@@ -592,6 +606,7 @@ pub fn wsl_host_ip() -> Option<IpAddr> {
 pub async fn run(ctx: Ctx) {
     let router = Router::new()
         .route("/hook", post(hook))
+        .merge(crate::photo::hook_routes())
         .with_state(ctx.clone());
     let mut bound: HashSet<IpAddr> = HashSet::new();
     loop {

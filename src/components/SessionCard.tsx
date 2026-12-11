@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
-import type { Alert, Background, PullRequest, Session } from "../lib/types";
+import { invoke } from "@tauri-apps/api/core";
+import type { Alert, Background, PhotoLink, PullRequest, Session } from "../lib/types";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { track } from "../lib/track";
 import {
@@ -95,7 +96,10 @@ export function SessionCard({
   // Jobs Claude will act on when they finish (watchers, background agents) get their own
   // highlighted line; other background commands (dev servers) and agents working inside the
   // current turn are just counted.
-  const jobs = s.background.filter((b) => b.awaited);
+  // cc-photo's own wait shows as the 📷 band, not as a job.
+  const jobs = s.background.filter(
+    (b) => b.awaited && !(s.photo_wait && /(^|[\s/;&|])cc-photo\b/.test(b.command)),
+  );
   const services = s.background.filter((b) => !b.awaited && !b.agent);
   const agents = Math.max(0, s.subagents_running - jobs.filter((b) => b.agent).length);
   const jobName = jobTitle;
@@ -246,8 +250,10 @@ export function SessionCard({
       )}
       {/* Footer bands, kept when the card is minimised: jobs Claude will act on when they
       finish (watchers, background agents), then PRs the session opened. */}
-      {jobs.length + prs.length + alerts.length + (statusBand ? 1 : 0) > 0 && (
+      {jobs.length + prs.length + alerts.length + (statusBand ? 1 : 0) + (s.photo_wait ? 1 : 0) >
+        0 && (
         <footer className="card-footer">
+          {s.photo_wait && <PhotoBand what={s.photo_wait.what} />}
           {jobs.length > 0 && (
             <div className="card-jobs" title={jobs.map(jobName).join("\n")}>
               {jobs.map((b, i) => (
@@ -534,6 +540,44 @@ function JobLine({
         ))}
       {!brief && more > 0 && <span className="card-job-progress muted">+{more} more</span>}
       {!brief && job.last_line && <span className="card-job-output">{job.last_line}</span>}
+    </div>
+  );
+}
+
+/** The session waits for a photo from the phone (SPEC §3.22): what it asked for, and a QR
+ * code for the phone page. */
+function PhotoBand({ what }: { what: string | null }) {
+  const [qr, setQr] = useState<PhotoLink | null>(null);
+  const toggle = () => {
+    if (qr) return setQr(null);
+    track("photo_qr");
+    invoke<PhotoLink>("photo_link")
+      .then(setQr)
+      .catch(() => {});
+  };
+  return (
+    <div className="card-photo">
+      <div className="card-photo-row">
+        <span className="card-photo-text" title={what ?? undefined}>
+          📷 Waiting for a photo{what ? `: ${what}` : ""}
+        </span>
+        <button
+          className="card-photo-qr"
+          title="Show the phone page's QR code"
+          onClick={stop(toggle)}
+        >
+          {qr ? "Hide" : "QR"}
+        </button>
+      </div>
+      {qr && (
+        <div className="card-photo-code" onClick={stop(() => {})}>
+          {qr.svg ? (
+            <span className="qr" dangerouslySetInnerHTML={{ __html: qr.svg }} />
+          ) : (
+            <span className="muted">{qr.note}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -19,6 +19,7 @@ mod focus;
 mod jobs;
 mod liveness;
 pub mod peek;
+mod photo;
 pub mod project;
 mod prs;
 mod recap;
@@ -651,6 +652,20 @@ fn track_project(ctx: State<'_, Ctx>, path: String) -> Result<String, String> {
     Ok(name)
 }
 
+/// The phone page's link and QR code (SPEC §3.22).
+#[tauri::command]
+fn photo_link(ctx: State<'_, Ctx>) -> photo::Link {
+    photo::link(&ctx)
+}
+
+/// Replace the phone page's token: the old link stops working.
+#[tauri::command]
+fn photo_new_link(ctx: State<'_, Ctx>) -> photo::Link {
+    ctx.photos.new_token();
+    eventlog::record("ui", serde_json::json!({ "a": "photo_new_link" }));
+    photo::link(&ctx)
+}
+
 /// The folder "New project" creates projects in, as configured (`~` kept).
 #[tauri::command]
 fn projects_dir(ctx: State<'_, Ctx>) -> String {
@@ -984,6 +999,8 @@ pub fn run() {
             #[cfg(windows)]
             create_project,
             projects_dir,
+            photo_link,
+            photo_new_link,
             #[cfg(windows)]
             pick_folder
         ])
@@ -1016,6 +1033,7 @@ pub fn run() {
                 prefs: Arc::new(Mutex::new(prefs)),
                 usage: Default::default(),
                 recheck: Default::default(),
+                photos: photo::Photos::load(),
             };
             // Restored alerts are old news: mark them seen without a sound.
             ctx.notifier
@@ -1073,6 +1091,7 @@ pub fn run() {
                 .build(app)?;
 
             tauri::async_runtime::spawn(server::run(ctx.clone()));
+            tauri::async_runtime::spawn(photo::run(ctx.clone()));
             tauri::async_runtime::spawn(server::ticker(ctx.clone()));
             tauri::async_runtime::spawn(server::watch_config(ctx.clone()));
             tauri::async_runtime::spawn(server::probe_usage(ctx.clone()));

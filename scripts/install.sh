@@ -8,7 +8,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 bin="$HOME/.local/bin"
 dry=""; [ "${1:-}" = "--dry-run" ] && dry="--dry-run"
 
-for f in claudes cc-hook cc-recap cc-tasks cc-usage cc-progress cc-standup; do
+for f in claudes cc-hook cc-recap cc-tasks cc-usage cc-progress cc-standup cc-photo; do
   if [ -n "$dry" ]; then echo "would install $bin/$f"; else install -D -m 755 "$repo/dev/bin/$f" "$bin/$f"; fi
 done
 # cc-mcp served the removed to-do lists (SPEC §3.19).

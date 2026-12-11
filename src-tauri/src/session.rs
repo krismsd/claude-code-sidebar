@@ -453,6 +453,9 @@ pub struct Session {
     /// A compaction since the last request, e.g. Claude Code's idle compaction.
     #[serde(default)]
     pub compacted: Option<crate::cache::Compacted>,
+    /// It waits for a photo from the phone (SPEC §3.22); set from the photo inbox, not saved.
+    #[serde(default, skip_deserializing)]
+    pub photo_wait: Option<crate::photo::PhotoWait>,
     /// Pull requests the session opened (SPEC §3.16).
     #[serde(default)]
     pub prs: Vec<crate::prs::Pr>,
@@ -546,6 +549,7 @@ impl Session {
             unread: false,
             cache: None,
             compacted: None,
+            photo_wait: None,
             prs: Vec::new(),
             prs_scanned: false,
             starred: false,

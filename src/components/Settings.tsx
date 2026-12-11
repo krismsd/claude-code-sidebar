@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Config, Monitor, ProjectOverride, Settings, TasksConfig } from "../lib/types";
+import type {
+  Config,
+  Monitor,
+  PhotoLink,
+  ProjectOverride,
+  Settings,
+  TasksConfig,
+} from "../lib/types";
 import { oneEmoji } from "../lib/view";
 
 type Tab = "general" | "alerts" | "projects" | "advanced";
@@ -446,7 +453,65 @@ function General({
           onChange={(n) => set("closed_retention_days", n)}
         />
       </Field>
+
+      <h2>Phone photos</h2>
+      <Field
+        label="Photo inbox"
+        hint="A session asks with cc-photo; you send the photo from a page on your phone, over Tailscale."
+      >
+        <input
+          type="checkbox"
+          checked={config.photo_inbox}
+          onChange={(e) => set("photo_inbox", e.target.checked)}
+        />
+      </Field>
+      {config.photo_inbox && <PhotoLinkField />}
     </>
+  );
+}
+
+/** The phone page's link and QR code, and a way to replace it (SPEC §3.22). */
+function PhotoLinkField() {
+  const [link, setLink] = useState<PhotoLink | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    invoke<PhotoLink>("photo_link")
+      .then(setLink)
+      .catch(() => {});
+  }, []);
+  if (!link) return null;
+  return (
+    <Field
+      label="Phone page"
+      hint={
+        link.url
+          ? "Scan it with your phone (on Tailscale) and bookmark it. Anyone with the link can send photos: New link ends the old one."
+          : (link.note ?? "")
+      }
+    >
+      <span className="photo-link">
+        {link.svg && <span className="qr" dangerouslySetInnerHTML={{ __html: link.svg }} />}
+        {link.url && (
+          <span className="photo-link-actions">
+            <button type="button" onClick={() => navigator.clipboard.writeText(link.url ?? "")}>
+              Copy link
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!confirm) return setConfirm(true);
+                setConfirm(false);
+                invoke<PhotoLink>("photo_new_link")
+                  .then(setLink)
+                  .catch(() => {});
+              }}
+            >
+              {confirm ? "Replace the link?" : "New link"}
+            </button>
+          </span>
+        )}
+      </span>
+    </Field>
   );
 }
 

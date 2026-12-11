@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1c1b19">
+<title>Photo → Claude</title>
+<style>
+  :root { color-scheme: dark light; --bg:#1c1b19; --fg:#ece9e2; --muted:#9a968c; --card:#2a2926;
+    --line:#3a3834; --accent:#d97757; --ok:#6aa96a; --err:#d06060; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f4ef; --fg:#22211e; --muted:#6c695f;
+    --card:#fff; --line:#dedad0; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+  h1 { font-size:18px; margin:0 0 14px; font-weight:600; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted);
+    margin:20px 0 8px; font-weight:600; }
+  .targets { display:flex; flex-direction:column; gap:8px; }
+  label.target { display:flex; gap:10px; align-items:flex-start; background:var(--card);
+    border:1px solid var(--line); border-radius:10px; padding:12px; }
+  label.target input { margin-top:4px; accent-color:var(--accent); width:18px; height:18px; }
+  .what { font-weight:600; }
+  .who, .muted { color:var(--muted); font-size:14px; }
+  .buttons { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
+  button, .pick { display:flex; align-items:center; justify-content:center; gap:6px;
+    min-height:52px; border-radius:10px; border:1px solid var(--line); background:var(--card);
+    color:var(--fg); font:inherit; font-weight:600; cursor:pointer; }
+  .pick input { display:none; }
+  button.send { width:100%; margin-top:14px; background:var(--accent); border-color:var(--accent);
+    color:#fff; }
+  button:disabled { opacity:.45; }
+  .thumbs { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-top:12px; }
+  .thumbs div { position:relative; aspect-ratio:1; border-radius:8px; overflow:hidden;
+    background:var(--card); }
+  .thumbs img { width:100%; height:100%; object-fit:cover; display:block; }
+  .thumbs button { position:absolute; top:4px; right:4px; min-height:0; width:26px; height:26px;
+    border-radius:13px; padding:0; background:rgba(0,0,0,.6); color:#fff; border:0; font-size:15px; }
+  .status { margin-top:14px; min-height:1.4em; }
+  .status.ok { color:var(--ok); } .status.err { color:var(--err); }
+</style>
+</head>
+<body>
+<h1>📷 Photo for Claude</h1>
+
+<h2>Send to</h2>
+<div class="targets" id="targets"><div class="muted">Loading…</div></div>
+
+<h2>Photos</h2>
+<div class="buttons">
+  <label class="pick">📸 Take photo<input id="camera" type="file" accept="image/*" capture="environment"></label>
+  <label class="pick">🖼️ Choose<input id="library" type="file" accept="image/*" multiple></label>
+</div>
+<div class="thumbs" id="thumbs"></div>
+<button class="send" id="send" disabled>Send</button>
+<div class="status" id="status"></div>
+
+<script>
+"use strict";
+const base = location.pathname.replace(/\/$/, "");
+const MAX_EDGE = 2400;
+let files = [];          // {blob, url}
+let requests = [];
+let chosen = null;       // request id, or "" for the inbox
+const $ = (id) => document.getElementById(id);
+
+function since(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? "just now" : m + " min ago";
+}
+
+function renderTargets() {
+  const box = $("targets");
+  box.textContent = "";
+  if (chosen && !requests.some((r) => r.request === chosen)) chosen = null;
+  if (chosen === null) chosen = requests.length ? requests[0].request : "";
+  const opts = requests.map((r) => ({
+    id: r.request,
+    what: r.what || "A photo",
+    who: [r.project, r.session].filter(Boolean).join(" · ") + " · asked " + since(r.since),
+  }));
+  opts.push({ id: "", what: "Inbox", who: requests.length
+    ? "Keep it for a session to fetch later (cc-photo --latest)"
+    : "No session is waiting. It's kept for cc-photo --latest." });
+  for (const o of opts) {
+    const l = document.createElement("label");
+    l.className = "target";
+    const i = document.createElement("input");
+    i.type = "radio"; i.name = "target"; i.checked = o.id === chosen;
+    i.onchange = () => { chosen = o.id; };
+    const t = document.createElement("div");
+    const w = document.createElement("div"); w.className = "what"; w.textContent = o.what;
+    const s = document.createElement("div"); s.className = "who"; s.textContent = o.who;
+    t.append(w, s); l.append(i, t); box.append(l);
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch(base + "/waiting", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const next = await r.json();
+    if (JSON.stringify(next.map((x) => x.request)) !== JSON.stringify(requests.map((x) => x.request))) {
+      // A session that starts waiting while nothing was chosen becomes the target.
+      if (chosen === "" && next.length && !requests.length) chosen = null;
+      requests = next;
+      renderTargets();
+    }
+  } catch (e) {
+    if (!requests.length) $("targets").innerHTML = '<div class="muted">Can\'t reach cc-sidebar.</div>';
+  }
+}
+
+// Scale to MAX_EDGE and re-encode as JPEG (orientation applied by the browser). Anything that
+// won't decode is sent as is.
+async function shrink(file) {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const k = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close && bmp.close();
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.88));
+    return blob || file;
+  } catch (e) {
+    return file;
+  }
+}
+
+async function addFiles(list) {
+  status("Preparing…");
+  for (const f of list) {
+    const blob = await shrink(f);
+    files.push({ blob, url: URL.createObjectURL(blob) });
+  }
+  status("");
+  renderThumbs();
+}
+
+function renderThumbs() {
+  const box = $("thumbs");
+  box.textContent = "";
+  files.forEach((f, i) => {
+    const d = document.createElement("div");
+    const img = document.createElement("img"); img.src = f.url;
+    const x = document.createElement("button"); x.textContent = "×"; x.title = "Remove";
+    x.onclick = () => { URL.revokeObjectURL(f.url); files.splice(i, 1); renderThumbs(); };
+    d.append(img, x); box.append(d);
+  });
+  $("send").disabled = !files.length;
+  $("send").textContent = files.length > 1 ? "Send " + files.length + " photos" : "Send";
+}
+
+function status(text, kind) {
+  const s = $("status"); s.textContent = text; s.className = "status" + (kind ? " " + kind : "");
+}
+
+for (const id of ["camera", "library"]) {
+  $(id).onchange = (e) => { const l = [...e.target.files]; e.target.value = ""; if (l.length) addFiles(l); };
+}
+
+$("send").onclick = async () => {
+  const form = new FormData();
+  if (chosen) form.append("request", chosen);
+  files.forEach((f, i) => form.append("photo", f.blob, "photo" + i + ".jpg"));
+  $("send").disabled = true;
+  status("Sending…");
+  try {
+    const r = await fetch(base + "/upload", { method: "POST", body: form });
+    if (!r.ok) throw new Error((await r.text()) || r.status);
+    const res = await r.json();
+    const n = res.saved === 1 ? "Photo" : res.saved + " photos";
+    status(res.delivered ? n + " sent. Claude has it." : chosen
+      ? n + " kept in the inbox: that session stopped waiting."
+      : n + " kept in the inbox.", res.delivered || !chosen ? "ok" : "err");
+    files.forEach((f) => URL.revokeObjectURL(f.url));
+    files = [];
+    renderThumbs();
+    chosen = null;
+    refresh();
+  } catch (e) {
+    status("Not sent: " + e.message, "err");
+    $("send").disabled = false;
+  }
+};
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -55,6 +55,8 @@ pub struct Config {
     /// Parent folder (in WSL; `~` allowed) for projects made with "New project" and
     /// `claudes new` (SPEC §3.11).
     pub projects_dir: String,
+    /// Photo inbox (SPEC §3.22): the phone page over Tailscale, and `cc-photo` for sessions.
+    pub photo_inbox: bool,
 }
 
 fn default_sounds() -> BTreeMap<String, String> {
@@ -110,6 +112,7 @@ impl Default for Config {
             autostart: false,
             session_mode: "terminal".into(),
             projects_dir: "~/dev".into(),
+            photo_inbox: true,
         }
     }
 }
@@ -136,6 +139,7 @@ standup_command = "cc-standup" # a project's standup update: one Sonnet call whe
 autostart = false          # start cc-sidebar when you sign in to Windows
 session_mode = "terminal"  # "terminal", "tmux" (keeps running when the tab closes) or "window" (tmux, in the sidebar's own window)
 projects_dir = "~/dev"     # where "New project" and `claudes new <name>` create projects (in WSL)
+photo_inbox = true         # phone page over Tailscale for sending photos to sessions (cc-photo)
 
 # Sound per alert: a .wav path, a Windows sound alias (e.g. "SystemHand"), or "" for none.
 [sounds]

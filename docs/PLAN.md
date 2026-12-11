@@ -386,6 +386,7 @@ Getting a phone photo into a session (SPEC §3.22). The user asked for it for a 
 - [x] Card band with QR; Settings → General → Phone photos (link, QR, Copy link, New link); `photo_inbox` setting.
 - [x] Tested (2026-12-11), installed build: both listeners up (loopback, Tailscale), a wrong token is a 404, a non-image is a 415. A sandbox `claude -p` asked to "get" a photo ran `cc-photo --for 'the test card'` in the background on its own (from the SessionStart text), and the session's saved state showed the wait. An upload over the Tailscale address went to it, and the session read "PURPLE GIRAFFE 42" from it. Found and fixed: `cc-photo` parsed the reply with a grep that assumed key order, and `json!` sorts keys (it now parses with Python). Two photos in one upload come back as two paths; `--latest 2` and `--timeout` work.
 - [x] Tried by the user on their phone (2026-12-11): one photo via the QR code in Settings, then four in one send via the card's 📷 band QR button. They arrived as one batch, upright, scaled to 1802×2400 (0.4–1.1 MB each), and this session read them. Still unseen: the Settings section and the band in a screenshot (the user saw both).
+- [x] Usage log (2026-12-11): `photo_wait` per ended request (outcome, wait, photos; unit-tested), `sid`/`proj`/`bytes` on `photo`, the session on `fe:photo_qr`.
 
 ## M38: Usage analytics (2026-12-10)
 

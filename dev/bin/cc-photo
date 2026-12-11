@@ -85,17 +85,20 @@ fi
 
 request="r$(date +%s%N | tail -c 10)$RANDOM"
 body=$(
-  W="$what" S="${CLAUDE_CODE_SESSION_ID:-}" R="$request" python3 -c '
+  W="$what" S="${CLAUDE_CODE_SESSION_ID:-}" R="$request" T="$limit" python3 -c '
 import json, os
 print(json.dumps({"request": os.environ["R"], "session_id": os.environ["S"] or None,
-                  "for": os.environ["W"] or None}))'
+                  "for": os.environ["W"] or None, "timeout_s": int(os.environ["T"])}))'
 ) || exit 1
 
 echo "Waiting for a photo${what:+ of $what}: send it from the cc-sidebar photo page on your phone." >&2
 end=$(($(date +%s) + limit))
 fails=0
 while [ "$(date +%s)" -lt "$end" ]; do
-  resp=$(printf '%s' "$body" | curl -s --connect-timeout 2 --max-time 40 -w '\n%{http_code}' \
+  # The app holds a poll for 25 s: stop at our own deadline rather than run past it.
+  left=$((end - $(date +%s)))
+  [ "$left" -gt 40 ] && left=40
+  resp=$(printf '%s' "$body" | curl -s --connect-timeout 2 --max-time "$left" -w '\n%{http_code}' \
     -H 'Content-Type: application/json' --data-binary @- "$api/wait")
   code=${resp##*$'\n'}
   resp=${resp%$'\n'*}

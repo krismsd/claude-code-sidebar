@@ -340,6 +340,8 @@ To learn from the user's own use: which features earn their place, how quickly t
   - `hold`: how a held permission request ended: `card_allow`, `card_deny`, `terminal_no`, `released` (approved in the terminal), `timeout`, with `ms` held.
   - `haiku`: a Haiku recap call: `ms`, `ok`, `err` (exit, spawn, timeout, unparseable), `bg`.
   - `app`: `start` (with `ver`) and `quit`.
+  - `photo`: a send from the phone page (§3.22): `n` photos, total `bytes`, `delivered` (a waiting request got them), with its `sid`/`proj` when delivered.
+  - `photo_wait`: a `cc-photo` request ended: `sid`, `proj`, `outcome` (`delivered`; `timeout`, its `--timeout` ran out; `abandoned`, it stopped polling early, killed or the session ended; `lost`, photos were sent but it stopped before taking them), `ms` from the request to that end, `n` photos. What it asked for is never logged. The QR button on a card is `fe:photo_qr` with the session.
 - **Analysis** (next, M38 phase 2): a `cc-insights` script in WSL that loads the log (plus transcript metadata for history before it) into DuckDB, for ad-hoc questions in a session and a weekly report. An in-app view only for numbers that prove worth checking.
 
 ### 3.22 Photo inbox (2026-12-11)
@@ -350,7 +352,7 @@ To hand a session a photo taken on the user's phone (something physical, another
 - **Request lifetime:** a request lives while its `cc-photo` polls. It ends 10 s after the last poll ended (killed, timed out), or when it took its photos.
 - **Phone page:** `http://<Tailscale IPv4>:47822/p/<token>`, a separate listener from the hook server, bound only to the Tailscale address (and loopback). The Windows Firewall program rule already admits the exe; the Tailscale adapter is a Private network. Everything is under the token path; a wrong token is a 404. The token (128 random bits, `photo-token` in the app data folder) can be replaced from Settings, which ends the old link. The page lists the waiting requests (project, session, what to photograph) and preselects the only one; "Take photo" opens the camera, "Choose" the library (several at once). Before upload, images are scaled to at most 2400 px on the long edge and re-encoded as JPEG (q 0.88), which keeps EXIF orientation and stays well under Claude's image limits; one that can't be decoded is sent as is. With nothing waiting, photos go to the inbox for `--latest`.
 - **Stored:** `%APPDATA%\cc-sidebar\photos\<id>.<ext>` (JPEG, PNG, WebP or GIF, checked by magic bytes; 25 MB per file), deleted after 7 days.
-- **Card:** while a session waits, a highlighted line "📷 Waiting for a photo: <what>" with a **QR** button that shows the page's link as a QR code, so the phone can open it without a bookmark. Settings → General → Phone photos has the link, its QR code and New link. `photo_inbox = false` turns the listener off and drops the SessionStart sentence.
+- **Card:** while a session waits, a highlighted line "📷 Waiting for a photo: <what>" with a **QR** button that shows the page's link as a QR code, so the phone can open it without a bookmark. Settings → General → Phone photos has the link, its QR code and New link. `photo_inbox = false` turns the listener off and drops the SessionStart sentence. Usage is logged as `photo` and `photo_wait` (§3.21); `cc-photo` sends its `--timeout` so a timeout can be told from a kill.
 
 ## 4. Testing denials
 

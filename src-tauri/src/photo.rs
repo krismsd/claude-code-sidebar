@@ -53,11 +53,25 @@ pub struct Request {
     pub session_id: Option<String>,
     pub what: Option<String>,
     pub since: Ms,
+    /// How long `cc-photo` said it would wait, to tell a timeout from a kill.
+    timeout_ms: Option<Ms>,
     /// Polls in flight; when none, since when.
     polls: u32,
     idle_since: Option<Ms>,
     /// Photos sent to it, not yet taken.
     pending: Vec<Photo>,
+}
+
+/// A request that ended, for the usage log (SPEC §3.21): never what it asked for.
+#[derive(Debug, PartialEq)]
+pub struct Ended {
+    pub session_id: Option<String>,
+    /// `delivered`, `timeout` (cc-photo gave up), `abandoned` (it stopped polling early: killed,
+    /// or the session ended) or `lost` (photos were sent, but it stopped before taking them).
+    pub outcome: &'static str,
+    /// From the request to its end (or to the photos being taken).
+    pub ms: Ms,
+    pub n: usize,
 }
 
 /// Requests and photos. Pure: the HTTP handlers lock it and pass the time in.
@@ -76,6 +90,7 @@ impl Inbox {
         id: &str,
         session_id: Option<String>,
         what: Option<String>,
+        timeout_ms: Option<Ms>,
         now: Ms,
     ) {
         if let Some(r) = self.requests.iter_mut().find(|r| r.id == id) {
@@ -88,6 +103,7 @@ impl Inbox {
             session_id,
             what,
             since: now,
+            timeout_ms,
             polls: 1,
             idle_since: None,
             pending: Vec::new(),
@@ -104,12 +120,19 @@ impl Inbox {
     }
 
     /// The photos sent to a request, which then ends. None while there are none.
-    pub fn take(&mut self, id: &str) -> Option<Vec<Photo>> {
+    pub fn take(&mut self, id: &str, now: Ms) -> Option<(Vec<Photo>, Ended)> {
         let i = self
             .requests
             .iter()
             .position(|r| r.id == id && !r.pending.is_empty())?;
-        Some(self.requests.remove(i).pending)
+        let r = self.requests.remove(i);
+        let ended = Ended {
+            session_id: r.session_id,
+            outcome: "delivered",
+            ms: now.saturating_sub(r.since),
+            n: r.pending.len(),
+        };
+        Some((r.pending, ended))
     }
 
     pub fn next_id(&mut self, now: Ms) -> String {
@@ -117,29 +140,57 @@ impl Inbox {
         format!("p{now}-{}", self.seq)
     }
 
-    /// Keep photos; give them to `request` if it still waits. Returns whether it did.
-    pub fn add(&mut self, photos: Vec<Photo>, request: Option<&str>) -> bool {
+    /// Keep photos; give them to `request` if it still waits. Returns whether it did, and
+    /// the session it waits for.
+    pub fn add(&mut self, photos: Vec<Photo>, request: Option<&str>) -> (bool, Option<String>) {
         self.photos.extend(photos.iter().cloned());
         match request.and_then(|id| self.requests.iter_mut().find(|r| r.id == id)) {
             Some(r) => {
                 r.pending.extend(photos);
-                true
+                (true, r.session_id.clone())
             }
-            None => false,
+            None => (false, None),
         }
     }
 
     /// End requests nobody polls any more, and forget photos past their age. Returns the
-    /// photos to delete; `changed` says whether any request ended.
-    pub fn expire(&mut self, now: Ms) -> (bool, Vec<Photo>) {
-        let before = self.requests.len();
-        self.requests
-            .retain(|r| r.idle_since.is_none_or(|t| now.saturating_sub(t) < IDLE_MS));
+    /// requests that ended and the photos to delete.
+    pub fn expire(&mut self, now: Ms) -> (Vec<Ended>, Vec<Photo>) {
+        let (gone, live): (Vec<_>, Vec<_>) = std::mem::take(&mut self.requests)
+            .into_iter()
+            .partition(|r| {
+                r.idle_since
+                    .is_some_and(|t| now.saturating_sub(t) >= IDLE_MS)
+            });
+        self.requests = live;
+        let ended = gone
+            .into_iter()
+            .map(|r| {
+                let stopped = r.idle_since.unwrap_or(now);
+                let waited = stopped.saturating_sub(r.since);
+                // Its last poll can end up to a poll's length either side of the deadline.
+                let timed_out = r
+                    .timeout_ms
+                    .is_some_and(|t| waited + POLL.as_millis() as Ms + 5_000 >= t);
+                Ended {
+                    outcome: if !r.pending.is_empty() {
+                        "lost"
+                    } else if timed_out {
+                        "timeout"
+                    } else {
+                        "abandoned"
+                    },
+                    ms: waited,
+                    n: r.pending.len(),
+                    session_id: r.session_id,
+                }
+            })
+            .collect();
         let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.photos)
             .into_iter()
             .partition(|p| now.saturating_sub(p.at) >= KEEP_MS);
         self.photos = keep;
-        (self.requests.len() != before, old)
+        (ended, old)
     }
 
     /// Waiting requests per session (the oldest one when a session has several).
@@ -295,6 +346,26 @@ fn enabled(ctx: &Ctx) -> bool {
     ctx.config.read().unwrap().photo_inbox
 }
 
+/// The project root of a session, for the usage log.
+fn project_of(ctx: &Ctx, sid: Option<&str>) -> Option<String> {
+    let store = ctx.store.lock().unwrap();
+    store.get(sid?)?.project.as_ref().map(|p| p.root.clone())
+}
+
+/// `photo_wait` in the usage log: how a request ended and how long it waited.
+fn log_ended(ctx: &Ctx, e: &Ended) {
+    crate::eventlog::record(
+        "photo_wait",
+        serde_json::json!({
+            "sid": e.session_id,
+            "proj": project_of(ctx, e.session_id.as_deref()),
+            "outcome": e.outcome,
+            "ms": e.ms,
+            "n": e.n,
+        }),
+    );
+}
+
 /// Put each waiting request on its session's card.
 pub fn sync(ctx: &Ctx) {
     let waits = ctx.photos.inbox.lock().unwrap().waits();
@@ -318,6 +389,8 @@ struct WaitBody {
     session_id: Option<String>,
     #[serde(rename = "for")]
     what: Option<String>,
+    /// cc-photo's --timeout, in seconds.
+    timeout_s: Option<u64>,
 }
 
 /// Ends the poll however the handler exits, a dropped connection (cc-photo killed) included.
@@ -356,7 +429,8 @@ async fn wait(State(ctx): State<Ctx>, Json(body): Json<WaitBody>) -> Response {
     let new = {
         let mut inbox = ctx.photos.inbox.lock().unwrap();
         let new = !inbox.requests.iter().any(|r| r.id == body.request);
-        inbox.poll_start(&body.request, sid, what, now_ms());
+        let timeout = body.timeout_s.map(|t| t.saturating_mul(1000) as Ms);
+        inbox.poll_start(&body.request, sid, what, timeout, now_ms());
         new
     };
     if new {
@@ -371,8 +445,14 @@ async fn wait(State(ctx): State<Ctx>, Json(body): Json<WaitBody>) -> Response {
         let notified = ctx.photos.signal.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        let taken = ctx.photos.inbox.lock().unwrap().take(&body.request);
-        if let Some(photos) = taken {
+        let taken = ctx
+            .photos
+            .inbox
+            .lock()
+            .unwrap()
+            .take(&body.request, now_ms());
+        if let Some((photos, ended)) = taken {
+            log_ended(&ctx, &ended);
             sync(&ctx);
             return Json(serde_json::json!({ "photos": photos })).into_response();
         }
@@ -547,6 +627,7 @@ async fn upload(
     }
     let _ = tokio::fs::create_dir_all(&dir).await;
     let mut photos = Vec::new();
+    let bytes: usize = files.iter().map(|(b, _)| b.len()).sum();
     for (bytes, ext) in files {
         let now = now_ms();
         let id = ctx.photos.inbox.lock().unwrap().next_id(now);
@@ -562,7 +643,7 @@ async fn upload(
         photos.push(p);
     }
     let n = photos.len();
-    let delivered = ctx
+    let (delivered, sid) = ctx
         .photos
         .inbox
         .lock()
@@ -572,7 +653,13 @@ async fn upload(
     log::info!("photo: {n} received, delivered: {delivered}");
     crate::eventlog::record(
         "photo",
-        serde_json::json!({ "n": n, "delivered": delivered }),
+        serde_json::json!({
+            "n": n,
+            "delivered": delivered,
+            "bytes": bytes,
+            "sid": sid,
+            "proj": project_of(&ctx, sid.as_deref()),
+        }),
     );
     Json(serde_json::json!({ "saved": n, "delivered": delivered })).into_response()
 }
@@ -652,12 +739,15 @@ pub async fn run(ctx: Ctx) {
             }
         }
         let (ended, old) = ctx.photos.inbox.lock().unwrap().expire(now_ms());
+        for e in &ended {
+            log_ended(&ctx, e);
+        }
         for p in old {
             if let Some(path) = ctx.photos.path(&p) {
                 let _ = std::fs::remove_file(path);
             }
         }
-        if ended {
+        if !ended.is_empty() {
             sync(&ctx);
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -679,8 +769,14 @@ mod tests {
     #[test]
     fn request_gets_its_photos_then_ends() {
         let mut ib = Inbox::default();
-        ib.poll_start("r1", Some("s1".into()), Some("the meter".into()), 1000);
-        assert_eq!(ib.take("r1"), None);
+        ib.poll_start(
+            "r1",
+            Some("s1".into()),
+            Some("the meter".into()),
+            None,
+            1000,
+        );
+        assert_eq!(ib.take("r1", 1500), None);
         assert_eq!(
             ib.waits().get("s1"),
             Some(&PhotoWait {
@@ -688,9 +784,21 @@ mod tests {
                 since: 1000
             })
         );
-        assert!(ib.add(vec![photo("a", 2000), photo("b", 2000)], Some("r1")));
-        let got = ib.take("r1").unwrap();
+        assert_eq!(
+            ib.add(vec![photo("a", 2000), photo("b", 2000)], Some("r1")),
+            (true, Some("s1".into()))
+        );
+        let (got, ended) = ib.take("r1", 2500).unwrap();
         assert_eq!(got.len(), 2);
+        assert_eq!(
+            ended,
+            Ended {
+                session_id: Some("s1".into()),
+                outcome: "delivered",
+                ms: 1500,
+                n: 2
+            }
+        );
         assert!(ib.requests.is_empty());
         assert!(ib.waits().is_empty());
         // Kept for --latest too.
@@ -700,24 +808,44 @@ mod tests {
     #[test]
     fn unaddressed_or_stale_photos_stay_in_the_inbox() {
         let mut ib = Inbox::default();
-        assert!(!ib.add(vec![photo("a", 1)], None));
-        assert!(!ib.add(vec![photo("b", 2)], Some("gone")));
+        assert_eq!(ib.add(vec![photo("a", 1)], None), (false, None));
+        assert_eq!(ib.add(vec![photo("b", 2)], Some("gone")), (false, None));
         assert_eq!(ib.latest(5).len(), 2);
     }
 
     #[test]
     fn request_ends_only_after_polls_stop() {
         let mut ib = Inbox::default();
-        ib.poll_start("r1", None, None, 0);
+        ib.poll_start("r1", None, None, None, 0);
         // Still polling: never expires.
-        assert!(!ib.expire(60_000).0);
+        assert!(ib.expire(60_000).0.is_empty());
         ib.poll_end("r1", 60_000);
         // The next poll comes straight away.
-        ib.poll_start("r1", None, None, 60_100);
+        ib.poll_start("r1", None, None, None, 60_100);
         ib.poll_end("r1", 85_000);
-        assert!(!ib.expire(85_000 + IDLE_MS - 1).0);
-        assert!(ib.expire(85_000 + IDLE_MS).0);
+        assert!(ib.expire(85_000 + IDLE_MS - 1).0.is_empty());
+        let ended = ib.expire(85_000 + IDLE_MS).0;
+        assert_eq!(ended.len(), 1);
+        assert_eq!((ended[0].outcome, ended[0].ms), ("abandoned", 85_000));
         assert!(ib.requests.is_empty());
+    }
+
+    #[test]
+    fn ended_requests_say_how() {
+        let mut ib = Inbox::default();
+        // Waited out its 15 minutes: the last poll ended near the deadline.
+        ib.poll_start("t", None, None, Some(900_000), 0);
+        ib.poll_end("t", 880_000);
+        // Killed after a minute.
+        ib.poll_start("k", None, None, Some(900_000), 0);
+        ib.poll_end("k", 60_000);
+        // Photos sent, but it stopped before taking them.
+        ib.poll_start("l", None, None, Some(900_000), 0);
+        ib.add(vec![photo("x", 70_000)], Some("l"));
+        ib.poll_end("l", 70_000);
+        let ended = ib.expire(900_000 + IDLE_MS).0;
+        let how: Vec<_> = ended.iter().map(|e| (e.outcome, e.n)).collect();
+        assert_eq!(how, vec![("timeout", 0), ("abandoned", 0), ("lost", 1)]);
     }
 
     #[test]
@@ -734,8 +862,8 @@ mod tests {
     #[test]
     fn oldest_request_per_session_shows() {
         let mut ib = Inbox::default();
-        ib.poll_start("r1", Some("s".into()), Some("first".into()), 1);
-        ib.poll_start("r2", Some("s".into()), Some("second".into()), 2);
+        ib.poll_start("r1", Some("s".into()), Some("first".into()), None, 1);
+        ib.poll_start("r2", Some("s".into()), Some("second".into()), None, 2);
         assert_eq!(ib.waits()["s"].what.as_deref(), Some("first"));
     }
 

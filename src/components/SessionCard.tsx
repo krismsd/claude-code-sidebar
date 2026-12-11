@@ -253,7 +253,7 @@ export function SessionCard({
       {jobs.length + prs.length + alerts.length + (statusBand ? 1 : 0) + (s.photo_wait ? 1 : 0) >
         0 && (
         <footer className="card-footer">
-          {s.photo_wait && <PhotoBand what={s.photo_wait.what} />}
+          {s.photo_wait && <PhotoBand what={s.photo_wait.what} session={s} />}
           {jobs.length > 0 && (
             <div className="card-jobs" title={jobs.map(jobName).join("\n")}>
               {jobs.map((b, i) => (
@@ -546,11 +546,11 @@ function JobLine({
 
 /** The session waits for a photo from the phone (SPEC §3.22): what it asked for, and a QR
  * code for the phone page. */
-function PhotoBand({ what }: { what: string | null }) {
+function PhotoBand({ what, session }: { what: string | null; session: Session }) {
   const [qr, setQr] = useState<PhotoLink | null>(null);
   const toggle = () => {
     if (qr) return setQr(null);
-    track("photo_qr");
+    track("photo_qr", { sessionId: session.session_id, root: session.project?.root });
     invoke<PhotoLink>("photo_link")
       .then(setQr)
       .catch(() => {});

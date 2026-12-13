@@ -376,6 +376,14 @@ The user makes new projects by hand (terminal, `~/dev`, mkdir, `claudes`). Chose
 - [x] `claudes new [--no-git] <name> [claude args…]`, tried in the sandbox with a stub `claude`.
 - [x] Seen working on screen after release: form, then a session started in a new project (the user made one in ~/dev with git and a first prompt, 2026-12-07).
 
+## M40: Terminal font size (2026-12-13)
+
+The user asked for Windows Terminal's zoom in the sidebar's terminal window. Decided: one size for all tabs, kept across restarts; Ctrl+- taking Claude Code's undo key is fine; no default-size setting (SPEC §3.14).
+
+- [x] `src/lib/termFont.ts` (keys, wheel steps, clamp) with Vitest tests; `term_font_size` in `ui.json` with a round-trip test; `get_term_font_size` / `set_term_font_size`; size badge.
+- [x] Seen in the installed app on a sandbox session (2026-12-13): Ctrl+= ×3 → 17 pt (badge shown, tmux 134×44 → 112×35, clean redraw, nothing typed into the prompt); Ctrl+wheel 5 notches down → 12 pt (tmux not in copy-mode, no page zoom); Ctrl+- → 11; Ctrl+0 → 14 (134×44 again). `ui.json` followed each change (`null` after the reset).
+- [x] Size kept across an app restart: confirmed by the user (2026-12-13).
+
 ## M39: Photo inbox (2026-12-11)
 
 Getting a phone photo into a session (SPEC §3.22). The user asked for it for a session that needs photos as part of its work.

@@ -265,6 +265,8 @@ Items recorded without a task id (older builds, or events the app missed) get th
 
 In the sidebar's window: Ctrl+C copies a selection, Ctrl+V pastes (an image paste sends ^V so Claude reads the clipboard), and Shift+Enter sends Alt+Enter (newline).
 
+**Font size** (2026-12-13), as in Windows Terminal: Ctrl+wheel, Ctrl+= / Ctrl++ and Ctrl+- change it by 1 pt (8–36), Ctrl+0 resets it to 14, and the size shows briefly in the top-right corner. Unlike Windows Terminal it's one size for every tab of the window, kept in `ui.json` (`term_font_size`) across restarts: tabs open and close all the time here, so a per-tab size would keep resetting. Ctrl+wheel is caught before xterm.js, so tmux doesn't scroll. Ctrl+- no longer reaches Claude Code as ^_ (undo), as in Windows Terminal; Ctrl+Shift+- still does. Logged as `set_term_font_size` with the `size` (null for the default).
+
 ### 3.15 Prompt cache and idle compaction (2026-10-26)
 
 Claude Code caches the conversation so far; every request refreshes it for its lifetime, 1 hour or 5 minutes (each assistant record's `usage.cache_creation` says which; a request that only reads keeps the last lifetime). Once it lapses, the next prompt sends the whole context again at full price. Since 2.1.310 Claude Code also **compacts while idle**: at 90% of a 1-hour lifetime (54 min idle), for contexts over 200k tokens (`idleCompaction` setting), logging "Compacted while idle, before the prompt cache expired". It runs through the normal compaction path (PreCompact hook, trigger `auto`), but while the user is away, so the 📦 line only lasts the minute it takes.

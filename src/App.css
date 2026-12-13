@@ -2446,6 +2446,20 @@ button {
   inset: 4px 0 0 8px;
 }
 
+/* The font size while it changes (Ctrl+wheel, Ctrl+-/+), as Windows Terminal shows it. */
+.term-font-badge {
+  position: absolute;
+  top: 12px;
+  right: 20px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: rgba(40, 40, 40, 0.92);
+  color: #e0e0e0;
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 10;
+}
+
 .term-empty {
   color: #8a8a8a;
   text-align: center;

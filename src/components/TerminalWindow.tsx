@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -12,6 +12,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 import type { Session, UiState } from "../lib/types";
 import { STATUS_LABEL, sessionName } from "../lib/format";
+import { applyZoom, DEFAULT_FONT_SIZE, keyZoom, wheelStepper, type Zoom } from "../lib/termFont";
 
 interface Tab {
   /** tmux session name, "cc-<tag>". */
@@ -123,6 +124,32 @@ export function TerminalWindow() {
     return () => void sub.then((f) => f());
   }, []);
 
+  // One font size for every view, kept in ui.json; the size shows briefly while it changes.
+  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
+  const sizeRef = useRef(DEFAULT_FONT_SIZE);
+  const [badge, setBadge] = useState<number | null>(null);
+  const timers = useRef<{ badge?: number; save?: number }>({});
+  useEffect(() => {
+    invoke<number | null>("get_term_font_size").then((v) => {
+      if (!v) return;
+      sizeRef.current = v;
+      setFontSize(v);
+    });
+  }, []);
+  const zoom = useCallback((z: Zoom) => {
+    const next = applyZoom(sizeRef.current, z);
+    sizeRef.current = next;
+    setFontSize(next);
+    setBadge(next);
+    clearTimeout(timers.current.badge);
+    timers.current.badge = window.setTimeout(() => setBadge(null), 1000);
+    clearTimeout(timers.current.save);
+    timers.current.save = window.setTimeout(
+      () => invoke("set_term_font_size", { size: next === DEFAULT_FONT_SIZE ? null : next }),
+      400,
+    );
+  }, []);
+
   const close = (name: string) => {
     invoke("term_close", { name });
     setTabs((t) => t.filter((x) => x.name !== name));
@@ -163,8 +190,16 @@ export function TerminalWindow() {
           </p>
         )}
         {tabs.map(({ name }) => (
-          <Pane key={name} name={name} active={name === shown} session={byName(name)} />
+          <Pane
+            key={name}
+            name={name}
+            active={name === shown}
+            session={byName(name)}
+            fontSize={fontSize}
+            onZoom={zoom}
+          />
         ))}
+        {badge !== null && <div className="term-font-badge">{badge} pt</div>}
       </div>
     </main>
   );
@@ -188,8 +223,21 @@ function WindowButtons({ maximized }: { maximized: boolean }) {
   );
 }
 
-function Pane({ name, active, session }: { name: string; active: boolean; session?: Session }) {
+function Pane({
+  name,
+  active,
+  session,
+  fontSize,
+  onZoom,
+}: {
+  name: string;
+  active: boolean;
+  session?: Session;
+  fontSize: number;
+  onZoom: (z: Zoom) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const initialSize = useRef(fontSize);
   const fit = useRef<FitAddon | null>(null);
   const term = useRef<Terminal | null>(null);
 
@@ -198,7 +246,7 @@ function Pane({ name, active, session }: { name: string; active: boolean; sessio
     if (!el) return;
     const t = new Terminal({
       fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace',
-      fontSize: 14,
+      fontSize: initialSize.current,
       theme: THEME,
       cursorBlink: true,
       scrollback: 1000,
@@ -233,6 +281,12 @@ function Pane({ name, active, session }: { name: string; active: boolean; sessio
     const send = (data: string) => invoke("term_write", { name, data });
     t.onData(send);
     t.attachCustomKeyEventHandler((e) => {
+      // Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0: font size, as in Windows Terminal (not sent on).
+      const z = keyZoom(e);
+      if (z) {
+        if (e.type === "keydown") onZoom(z);
+        return false;
+      }
       // Shift+Enter: a newline in the prompt. xterm.js would send a plain Enter (from the
       // keypress too, so block every event type), so send the modified key in xterm's
       // modifyOtherKeys form, which tmux passes on as Shift+Enter.
@@ -263,6 +317,16 @@ function Pane({ name, active, session }: { name: string; active: boolean; sessio
       }
     };
     el.addEventListener("paste", onPaste, true);
+    // Ctrl+wheel: font size. Caught before xterm.js, which would pass it to tmux to scroll.
+    const step = wheelStepper();
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const z = step(e);
+      if (z) onZoom(z);
+    };
+    el.addEventListener("wheel", onWheel, { capture: true, passive: false });
 
     invoke("term_open", { name, cols: t.cols, rows: t.rows }).catch((e) =>
       t.write(`\r\n[couldn't open ${name}: ${e}]\r\n`),
@@ -277,10 +341,23 @@ function Pane({ name, active, session }: { name: string; active: boolean; sessio
     return () => {
       ro.disconnect();
       el.removeEventListener("paste", onPaste, true);
+      el.removeEventListener("wheel", onWheel, true);
       terminals.delete(name);
       t.dispose();
     };
+    // onZoom is stable (useCallback with no deps).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);
+
+  // A new font size: refit now if shown (a hidden view refits when shown again).
+  useEffect(() => {
+    const t = term.current;
+    if (!t || t.options.fontSize === fontSize) return;
+    t.options.fontSize = fontSize;
+    if (!ref.current?.offsetParent) return;
+    fit.current?.fit();
+    invoke("term_resize", { name, cols: t.cols, rows: t.rows }).catch(() => {});
+  }, [fontSize, name]);
 
   // Shown again: fit to the window (it may have been resized meanwhile) and take focus.
   useEffect(() => {

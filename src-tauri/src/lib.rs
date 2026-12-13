@@ -779,6 +779,22 @@ fn set_collapsed(app: tauri::AppHandle, ctx: State<'_, Ctx>, collapsed: bool) {
     server::set_collapsed(&ctx, collapsed);
 }
 
+/// The terminal window's font size (None: the default), kept in ui.json.
+#[tauri::command]
+fn get_term_font_size(ctx: State<'_, Ctx>) -> Option<u16> {
+    ctx.prefs.lock().unwrap().term_font_size
+}
+
+#[tauri::command]
+fn set_term_font_size(ctx: State<'_, Ctx>, size: Option<u16>) {
+    let mut prefs = ctx.prefs.lock().unwrap();
+    if prefs.term_font_size != size {
+        eventlog::ui("set_term_font_size", json!({ "size": size }));
+        prefs.term_font_size = size;
+        prefs.save();
+    }
+}
+
 /// mode = "docked" | "floating"; monitor = 0 (primary) or n. Written to config.toml, which the
 /// watcher then applies.
 #[tauri::command]
@@ -942,6 +958,8 @@ pub fn run() {
             get_state,
             track,
             set_collapsed,
+            get_term_font_size,
+            set_term_font_size,
             set_window,
             open_settings_file,
             open_settings,

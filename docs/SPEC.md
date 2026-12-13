@@ -265,7 +265,7 @@ Items recorded without a task id (older builds, or events the app missed) get th
 
 In the sidebar's window: Ctrl+C copies a selection, Ctrl+V pastes (an image paste sends ^V so Claude reads the clipboard), and Shift+Enter sends Alt+Enter (newline).
 
-**Font size** (2026-12-13), as in Windows Terminal: Ctrl+wheel, Ctrl+= / Ctrl++ and Ctrl+- change it by 1 pt (8–36), Ctrl+0 resets it to 14, and the size shows briefly in the top-right corner. Unlike Windows Terminal it's one size for every tab of the window, kept in `ui.json` (`term_font_size`) across restarts: tabs open and close all the time here, so a per-tab size would keep resetting. Ctrl+wheel is caught before xterm.js, so tmux doesn't scroll. Ctrl+- no longer reaches Claude Code as ^_ (undo), as in Windows Terminal; Ctrl+Shift+- still does. Logged as `set_term_font_size` with the `size` (null for the default).
+**Font size** (2026-12-13), as in Windows Terminal: Ctrl+wheel, Ctrl+= / Ctrl++ and Ctrl+- change it by 1 pt (8–36), Ctrl+0 resets it to 14, and the size shows briefly in the top-right corner. Unlike Windows Terminal it's one size for every tab of the window, kept in `ui.json` (`term_font_size`) across restarts: tabs open and close all the time here, so a per-tab size would keep resetting. Ctrl+wheel is caught before xterm.js, so tmux doesn't scroll. Ctrl+- no longer reaches Claude Code as ^_ (undo), as in Windows Terminal; Ctrl+Shift+- still does. Logged as `set_term_font_size` with the `size` (left out for the default) and `via`, the input that made the last change (`key` or `wheel`).
 
 ### 3.15 Prompt cache and idle compaction (2026-10-26)
 

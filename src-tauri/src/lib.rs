@@ -785,11 +785,15 @@ fn get_term_font_size(ctx: State<'_, Ctx>) -> Option<u16> {
     ctx.prefs.lock().unwrap().term_font_size
 }
 
+/// `via`: the input that made the last change ("key" or "wheel"), for the usage log.
 #[tauri::command]
-fn set_term_font_size(ctx: State<'_, Ctx>, size: Option<u16>) {
+fn set_term_font_size(ctx: State<'_, Ctx>, size: Option<u16>, via: Option<String>) {
     let mut prefs = ctx.prefs.lock().unwrap();
     if prefs.term_font_size != size {
-        eventlog::ui("set_term_font_size", json!({ "size": size }));
+        eventlog::ui(
+            "set_term_font_size",
+            json!({ "size": size, "via": via.as_deref().map(|v| events::truncate(v, 10)) }),
+        );
         prefs.term_font_size = size;
         prefs.save();
     }

@@ -12,7 +12,14 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 import type { Session, UiState } from "../lib/types";
 import { STATUS_LABEL, sessionName } from "../lib/format";
-import { applyZoom, DEFAULT_FONT_SIZE, keyZoom, wheelStepper, type Zoom } from "../lib/termFont";
+import {
+  applyZoom,
+  DEFAULT_FONT_SIZE,
+  keyZoom,
+  wheelStepper,
+  type Zoom,
+  type ZoomVia,
+} from "../lib/termFont";
 
 interface Tab {
   /** tmux session name, "cc-<tag>". */
@@ -136,7 +143,7 @@ export function TerminalWindow() {
       setFontSize(v);
     });
   }, []);
-  const zoom = useCallback((z: Zoom) => {
+  const zoom = useCallback((z: Zoom, via: ZoomVia) => {
     const next = applyZoom(sizeRef.current, z);
     sizeRef.current = next;
     setFontSize(next);
@@ -145,7 +152,8 @@ export function TerminalWindow() {
     timers.current.badge = window.setTimeout(() => setBadge(null), 1000);
     clearTimeout(timers.current.save);
     timers.current.save = window.setTimeout(
-      () => invoke("set_term_font_size", { size: next === DEFAULT_FONT_SIZE ? null : next }),
+      // Logged with the input that made the last change.
+      () => invoke("set_term_font_size", { size: next === DEFAULT_FONT_SIZE ? null : next, via }),
       400,
     );
   }, []);
@@ -234,7 +242,7 @@ function Pane({
   active: boolean;
   session?: Session;
   fontSize: number;
-  onZoom: (z: Zoom) => void;
+  onZoom: (z: Zoom, via: ZoomVia) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const initialSize = useRef(fontSize);
@@ -284,7 +292,7 @@ function Pane({
       // Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0: font size, as in Windows Terminal (not sent on).
       const z = keyZoom(e);
       if (z) {
-        if (e.type === "keydown") onZoom(z);
+        if (e.type === "keydown") onZoom(z, "key");
         return false;
       }
       // Shift+Enter: a newline in the prompt. xterm.js would send a plain Enter (from the
@@ -324,7 +332,7 @@ function Pane({
       e.preventDefault();
       e.stopPropagation();
       const z = step(e);
-      if (z) onZoom(z);
+      if (z) onZoom(z, "wheel");
     };
     el.addEventListener("wheel", onWheel, { capture: true, passive: false });
 

@@ -6,6 +6,9 @@ export const MAX_FONT_SIZE = 36;
 
 export type Zoom = 1 | -1 | "reset";
 
+/** The input that changed the size, for the usage log. */
+export type ZoomVia = "key" | "wheel";
+
 export function applyZoom(size: number, zoom: Zoom): number {
   if (zoom === "reset") return DEFAULT_FONT_SIZE;
   return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, size + zoom));

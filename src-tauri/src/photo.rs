@@ -26,12 +26,17 @@ const POLL: Duration = Duration::from_secs(25);
 const KEEP_MS: Ms = 7 * 24 * 3_600_000;
 const MAX_FILE: usize = 25 << 20;
 const PAGE: &str = include_str!("photo_page.html");
+/// Ids of photos a request took, one per line, in the photos folder.
+const DELIVERED: &str = "delivered";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Photo {
     pub id: String,
     pub at: Ms,
     pub ext: String,
+    /// A waiting request took it: `--latest` skips it.
+    #[serde(skip)]
+    pub delivered: bool,
 }
 
 impl Photo {
@@ -126,6 +131,11 @@ impl Inbox {
             .iter()
             .position(|r| r.id == id && !r.pending.is_empty())?;
         let r = self.requests.remove(i);
+        for p in &mut self.photos {
+            if r.pending.iter().any(|q| q.id == p.id) {
+                p.delivered = true;
+            }
+        }
         let ended = Ended {
             session_id: r.session_id,
             outcome: "delivered",
@@ -207,10 +217,36 @@ impl Inbox {
         out
     }
 
-    /// The newest `n` photos, oldest of them first.
+    /// The newest `n` photos no request took, oldest of them first.
     pub fn latest(&self, n: usize) -> Vec<Photo> {
-        let skip = self.photos.len().saturating_sub(n);
-        self.photos[skip..].to_vec()
+        let mut out: Vec<Photo> = self
+            .photos
+            .iter()
+            .rev()
+            .filter(|p| !p.delivered)
+            .take(n)
+            .cloned()
+            .collect();
+        out.reverse();
+        out
+    }
+
+    /// Mark photos delivered by id (from the `delivered` file at startup).
+    pub fn mark_delivered(&mut self, ids: &HashSet<&str>) {
+        for p in &mut self.photos {
+            if ids.contains(p.id.as_str()) {
+                p.delivered = true;
+            }
+        }
+    }
+
+    /// The ids of delivered photos still kept, for the `delivered` file.
+    pub fn delivered_ids(&self) -> String {
+        self.photos
+            .iter()
+            .filter(|p| p.delivered)
+            .map(|p| p.id.clone() + "\n")
+            .collect()
     }
 }
 
@@ -241,6 +277,7 @@ pub fn parse_file(name: &str, at: Ms) -> Option<Photo> {
         id: id.to_string(),
         at,
         ext: ext.to_string(),
+        delivered: false,
     })
 }
 
@@ -297,6 +334,8 @@ impl Photos {
                 }
             }
             inbox.photos.sort_by_key(|p| p.at);
+            let list = std::fs::read_to_string(d.join(DELIVERED)).unwrap_or_default();
+            inbox.mark_delivered(&list.lines().collect());
         }
         Arc::new(Photos {
             inbox: Mutex::new(inbox),
@@ -326,6 +365,13 @@ impl Photos {
 
     fn path(&self, p: &Photo) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join(p.file_name()))
+    }
+
+    /// Rewrite the `delivered` file from the inbox, so it survives a restart.
+    fn save_delivered(&self, inbox: &Inbox) {
+        if let Some(d) = &self.dir {
+            let _ = std::fs::write(d.join(DELIVERED), inbox.delivered_ids());
+        }
     }
 }
 
@@ -445,12 +491,14 @@ async fn wait(State(ctx): State<Ctx>, Json(body): Json<WaitBody>) -> Response {
         let notified = ctx.photos.signal.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        let taken = ctx
-            .photos
-            .inbox
-            .lock()
-            .unwrap()
-            .take(&body.request, now_ms());
+        let taken = {
+            let mut inbox = ctx.photos.inbox.lock().unwrap();
+            let taken = inbox.take(&body.request, now_ms());
+            if taken.is_some() {
+                ctx.photos.save_delivered(&inbox);
+            }
+            taken
+        };
         if let Some((photos, ended)) = taken {
             log_ended(&ctx, &ended);
             sync(&ctx);
@@ -635,6 +683,7 @@ async fn upload(
             id,
             at: now,
             ext: ext.to_string(),
+            delivered: false,
         };
         if let Err(e) = tokio::fs::write(dir.join(p.file_name()), &bytes).await {
             log::warn!("photo: can't save {}: {e}", p.file_name());
@@ -738,7 +787,14 @@ pub async fn run(ctx: Ctx) {
                 }
             }
         }
-        let (ended, old) = ctx.photos.inbox.lock().unwrap().expire(now_ms());
+        let (ended, old) = {
+            let mut inbox = ctx.photos.inbox.lock().unwrap();
+            let (ended, old) = inbox.expire(now_ms());
+            if old.iter().any(|p| p.delivered) {
+                ctx.photos.save_delivered(&inbox);
+            }
+            (ended, old)
+        };
         for e in &ended {
             log_ended(&ctx, e);
         }
@@ -763,6 +819,7 @@ mod tests {
             id: id.into(),
             at,
             ext: "jpg".into(),
+            delivered: false,
         }
     }
 
@@ -801,8 +858,10 @@ mod tests {
         );
         assert!(ib.requests.is_empty());
         assert!(ib.waits().is_empty());
-        // Kept for --latest too.
-        assert_eq!(ib.latest(1), vec![photo("b", 2000)]);
+        // Kept, but --latest skips them.
+        assert_eq!(ib.photos.len(), 2);
+        assert!(ib.latest(5).is_empty());
+        assert_eq!(ib.delivered_ids(), "a\nb\n");
     }
 
     #[test]
@@ -811,6 +870,40 @@ mod tests {
         assert_eq!(ib.add(vec![photo("a", 1)], None), (false, None));
         assert_eq!(ib.add(vec![photo("b", 2)], Some("gone")), (false, None));
         assert_eq!(ib.latest(5).len(), 2);
+    }
+
+    #[test]
+    fn latest_skips_delivered_photos() {
+        let mut ib = Inbox::default();
+        ib.add(vec![photo("a", 1)], None);
+        ib.poll_start("r1", None, None, None, 2);
+        ib.add(vec![photo("b", 3), photo("c", 3)], Some("r1"));
+        ib.take("r1", 4).unwrap();
+        ib.add(vec![photo("d", 5)], None);
+        assert_eq!(ib.latest(1), vec![photo("d", 5)]);
+        assert_eq!(ib.latest(5), vec![photo("a", 1), photo("d", 5)]);
+    }
+
+    #[test]
+    fn lost_photos_stay_for_latest() {
+        let mut ib = Inbox::default();
+        ib.poll_start("r1", None, None, None, 0);
+        ib.add(vec![photo("a", 1)], Some("r1"));
+        // cc-photo was killed before it took them.
+        ib.poll_end("r1", 1);
+        let (ended, _) = ib.expire(1 + IDLE_MS);
+        assert_eq!(ended[0].outcome, "lost");
+        assert_eq!(ib.latest(5), vec![photo("a", 1)]);
+    }
+
+    #[test]
+    fn delivered_marks_survive_a_restart() {
+        let mut ib = Inbox::default();
+        ib.add(vec![photo("a", 1), photo("b", 2)], None);
+        let list = "b\ngone\n";
+        ib.mark_delivered(&list.lines().collect());
+        assert_eq!(ib.latest(5), vec![photo("a", 1)]);
+        assert_eq!(ib.delivered_ids(), "b\n");
     }
 
     #[test]
@@ -881,7 +974,8 @@ mod tests {
             Some(Photo {
                 id: "p12-1".into(),
                 at: 5,
-                ext: "png".into()
+                ext: "png".into(),
+                delivered: false,
             })
         );
         assert_eq!(parse_file("notes.txt", 5), None);

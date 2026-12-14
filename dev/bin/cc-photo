@@ -4,7 +4,7 @@
 # (one line per photo). Meant to run as a background command: Claude reads the paths it prints.
 #
 #   cc-photo [--for 'what to photograph'] [--timeout 15m] [--out DIR]
-#   cc-photo --latest [N]      the newest N photos already sent (default 1)
+#   cc-photo --latest [N]      the newest N photos already sent that no request took (default 1)
 #
 # Exit codes: 0 photos saved, 1 timed out or failed, 2 bad usage.
 set -u

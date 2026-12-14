@@ -35,6 +35,8 @@
   .thumbs { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-top:12px; }
   .thumbs div { position:relative; aspect-ratio:1; border-radius:8px; overflow:hidden;
     background:var(--card); }
+  .thumbs .prep { display:flex; align-items:center; justify-content:center; color:var(--muted);
+    font-size:14px; border:1px dashed var(--line); }
   .thumbs img { width:100%; height:100%; object-fit:cover; display:block; }
   .thumbs button { position:absolute; top:4px; right:4px; min-height:0; width:26px; height:26px;
     border-radius:13px; padding:0; background:rgba(0,0,0,.6); color:#fff; border:0; font-size:15px; }
@@ -62,6 +64,8 @@
 const base = location.pathname.replace(/\/$/, "");
 const MAX_EDGE = 2400;
 let files = [];          // {blob, url}
+let pending = 0;         // photos still being scaled; Send waits for them
+let sending = false;
 let requests = [];
 let chosen = null;       // request id, or "" for the inbox
 const $ = (id) => document.getElementById(id);
@@ -131,13 +135,17 @@ async function shrink(file) {
 }
 
 async function addFiles(list) {
-  status("Preparing…");
-  for (const f of list) {
-    const blob = await shrink(f);
-    files.push({ blob, url: URL.createObjectURL(blob) });
-  }
-  status("");
+  pending += list.length;
   renderThumbs();
+  for (const f of list) {
+    try {
+      const blob = await shrink(f);
+      files.push({ blob, url: URL.createObjectURL(blob) });
+    } finally {
+      pending--;
+      renderThumbs();
+    }
+  }
 }
 
 function renderThumbs() {
@@ -150,8 +158,15 @@ function renderThumbs() {
     x.onclick = () => { URL.revokeObjectURL(f.url); files.splice(i, 1); renderThumbs(); };
     d.append(img, x); box.append(d);
   });
-  $("send").disabled = !files.length;
-  $("send").textContent = files.length > 1 ? "Send " + files.length + " photos" : "Send";
+  for (let i = 0; i < pending; i++) {
+    const d = document.createElement("div"); d.className = "prep"; d.textContent = "Preparing…";
+    box.append(d);
+  }
+  const send = $("send");
+  send.disabled = sending || pending > 0 || !files.length;
+  send.textContent = sending ? "Sending…"
+    : pending ? (pending > 1 ? "Preparing " + pending + " photos…" : "Preparing photo…")
+    : files.length > 1 ? "Send " + files.length + " photos" : "Send";
 }
 
 function status(text, kind) {
@@ -163,11 +178,14 @@ for (const id of ["camera", "library"]) {
 }
 
 $("send").onclick = async () => {
+  if (sending || pending || !files.length) return;
   const form = new FormData();
   if (chosen) form.append("request", chosen);
-  files.forEach((f, i) => form.append("photo", f.blob, "photo" + i + ".jpg"));
-  $("send").disabled = true;
-  status("Sending…");
+  const batch = files.slice();
+  batch.forEach((f, i) => form.append("photo", f.blob, "photo" + i + ".jpg"));
+  sending = true;
+  renderThumbs();
+  status("");
   try {
     const r = await fetch(base + "/upload", { method: "POST", body: form });
     if (!r.ok) throw new Error((await r.text()) || r.status);
@@ -176,14 +194,17 @@ $("send").onclick = async () => {
     status(res.delivered ? n + " sent. Claude has it." : chosen
       ? n + " kept in the inbox: that session stopped waiting."
       : n + " kept in the inbox.", res.delivered || !chosen ? "ok" : "err");
-    files.forEach((f) => URL.revokeObjectURL(f.url));
-    files = [];
+    // Photos added while this was uploading stay for the next send.
+    batch.forEach((f) => URL.revokeObjectURL(f.url));
+    files = files.filter((f) => !batch.includes(f));
+    sending = false;
     renderThumbs();
     chosen = null;
     refresh();
   } catch (e) {
     status("Not sent: " + e.message, "err");
-    $("send").disabled = false;
+    sending = false;
+    renderThumbs();
   }
 };
 

@@ -62,7 +62,20 @@ pub async fn watch_attached(ctx: Ctx) {
             // A view closed: give its tmux client a moment to go, then look.
             _ = ctx.recheck.notified() => tokio::time::sleep(Duration::from_millis(300)).await,
         }
-        let distros = ctx.store.lock().unwrap().tmux_distros();
+        let mut distros = ctx.store.lock().unwrap().tmux_distros();
+        // Views in the sidebar's window can show sessions no card has (yet).
+        #[cfg(windows)]
+        let views = {
+            use tauri::Manager;
+            ctx.app.state::<crate::term::Views>().inner().clone()
+        };
+        #[cfg(windows)]
+        if !views.names().is_empty() {
+            let d = Some(ctx.config.read().unwrap().distro.clone());
+            if !distros.contains(&d) {
+                distros.push(d);
+            }
+        }
         let mut changed = false;
         for distro in distros {
             let name = distro.clone().unwrap_or_else(|| DEFAULT_DISTRO.into());
@@ -72,6 +85,14 @@ pub async fn watch_attached(ctx: Ctx) {
                     .lock()
                     .unwrap()
                     .set_attached(&distro, &list, now_ms());
+                #[cfg(windows)]
+                {
+                    let gone = views.reconcile(&ctx.app, &name, &list);
+                    let mut store = ctx.store.lock().unwrap();
+                    for n in gone {
+                        store.view_closed(&n);
+                    }
+                }
             }
         }
         if changed {
@@ -82,7 +103,17 @@ pub async fn watch_attached(ctx: Ctx) {
         if started.elapsed() < STARTUP_GRACE {
             continue;
         }
-        let idle = ctx.store.lock().unwrap().take_idle_unwatched(now_ms());
+        // A session shown in the sidebar's window is watched, whatever tmux says: its view may
+        // still be connecting (`term::Views::reconcile` restarts one that never does).
+        #[cfg(windows)]
+        let shown = views.names();
+        #[cfg(not(windows))]
+        let shown: Vec<String> = Vec::new();
+        let idle = ctx
+            .store
+            .lock()
+            .unwrap()
+            .take_idle_unwatched(&shown, now_ms());
         for (distro, pid) in idle {
             let name = distro.unwrap_or_else(|| DEFAULT_DISTRO.into());
             log::info!("ending idle background session (pid {pid})");

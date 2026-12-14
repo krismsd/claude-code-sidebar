@@ -80,6 +80,18 @@ export function TerminalWindow() {
         setTabs((t) => t.filter((x) => x.name !== name));
       }),
     ];
+    // Sessions asked for while the window loaded: their "term-open" came before the
+    // listeners were up (2026-12-14: two of three were lost and ran unseen).
+    Promise.all(subs)
+      .then(() => invoke<string[]>("term_ready"))
+      .then((names) => {
+        if (!names.length) return;
+        setTabs((t) => [
+          ...t,
+          ...names.filter((n) => !t.some((x) => x.name === n)).map((name) => ({ name })),
+        ]);
+        setActive(names[names.length - 1]);
+      });
     return () => subs.forEach((s) => s.then((f) => f()));
   }, []);
 

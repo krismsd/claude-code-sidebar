@@ -213,6 +213,13 @@ fn term_open(
     views.open(&app, &name, &distro, cols, rows)
 }
 
+/// The terminal window is listening: the sessions asked for while it loaded.
+#[cfg(windows)]
+#[tauri::command]
+fn term_ready(views: State<'_, term::Views>) -> Vec<String> {
+    views.ready()
+}
+
 #[cfg(windows)]
 #[tauri::command]
 fn term_write(views: State<'_, term::Views>, name: String, data: String) -> Result<(), String> {
@@ -428,6 +435,33 @@ fn session_seen(ctx: State<'_, Ctx>, session_id: String) {
     }
 }
 
+/// Cards whose click is being acted on (resumes take a second or more).
+#[cfg(windows)]
+static ACTIVATING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Held while a card's click is acted on; None if one already is.
+#[cfg(windows)]
+struct Activating(String);
+
+#[cfg(windows)]
+impl Activating {
+    fn start(session_id: &str) -> Option<Self> {
+        let mut busy = ACTIVATING.lock().unwrap();
+        if busy.iter().any(|s| s == session_id) {
+            return None;
+        }
+        busy.push(session_id.to_string());
+        Some(Self(session_id.to_string()))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Activating {
+    fn drop(&mut self) {
+        ACTIVATING.lock().unwrap().retain(|s| *s != self.0);
+    }
+}
+
 /// Card click: focus the session's Windows Terminal tab, or resume it if closed.
 #[cfg(windows)]
 #[tauri::command]
@@ -463,6 +497,13 @@ async fn activate_session(
         r?;
         return Ok(focus::Outcome::Focused);
     }
+    // One click at a time per card: until a resume has started, the card still reads closed
+    // and `pgrep` finds nothing, so each extra click resumed the conversation again
+    // (2026-12-14: three clicks, three copies, one ended as unwatched).
+    let Some(_busy) = Activating::start(&session_id) else {
+        log("busy");
+        return Ok(focus::Outcome::Resumed);
+    };
     let (outcome, hosted) =
         tauri::async_runtime::spawn_blocking(move || focus::activate(&session, &cfg))
             .await
@@ -975,6 +1016,8 @@ pub fn run() {
             play_sound,
             #[cfg(windows)]
             term_open,
+            #[cfg(windows)]
+            term_ready,
             #[cfg(windows)]
             term_write,
             #[cfg(windows)]

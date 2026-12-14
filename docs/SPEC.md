@@ -242,6 +242,12 @@ A footer shows the account's 5-hour and weekly usage (% and reset time), read fr
 - A SessionEnd whose `X-CC-Pid` isn't the session's current PID (an older process) is ignored.
 - Clicking a closed card whose conversation is still running (`pgrep '^claude .*--resume <id>'`) shows the tmux session running it (found by its pane PID on our socket), in the sidebar's window or a new tab. Only a resume running outside our tmux still gets "already running".
 
+**Repeated clicks on a closed card** (2026-12-14). Three quick clicks resumed the conversation three times: until a resume has started, the card still reads closed and `pgrep` finds nothing. Two of the three "term-open" events reached the terminal window before it had loaded and were lost, so one copy ran unseen; the card took the last SessionStart, so the first tab had no card (it showed its raw `cc-<tag>`); and the third tab's `wsl.exe` hung before running tmux, so its session counted as unwatched and was ended, leaving a blank tab marked closed. Since then:
+- A card acts on one click at a time; clicks while one is being acted on are ignored (logged as `activate` with outcome `busy`).
+- Sessions asked for while the window loads are queued in the app; the window takes them (`term_ready`) once it listens.
+- A session open in the sidebar's window is never ended as unwatched, whatever tmux says.
+- Every tmux poll (4 s) squares the window's views with `tmux ls`: a view whose session is gone loses its tab, and one whose session has no client attached 8 s after opening never connected and is started again.
+
 **Job or service** (2026-10-21, revised 2026-10-22): each running background command is classified as follows.
 - **A task reporting progress is a job** (2026-10-30): it called `cc-progress` (§3.18).
 - **Subscriptions are never jobs** (2026-10-27): items Claude Code keeps itself, with no command, such as "live updates for artifact … (re-armed on session resume)" (comments and republishes of a published artifact), never finish, so they are background tasks whatever Haiku says.

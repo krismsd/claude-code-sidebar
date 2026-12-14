@@ -1475,12 +1475,18 @@ fn idle_sessions_nothing_shows_are_ended() {
 
     // Shown: kept.
     st.set_attached(&distro, &attached(true), 1_000);
-    assert!(st.take_idle_unwatched(60_000).is_empty());
+    assert!(st.take_idle_unwatched(&[], 60_000).is_empty());
     // Just closed: not before the grace period (a click may be about to attach a view).
     st.set_attached(&distro, &attached(false), 61_000);
-    assert!(st.take_idle_unwatched(62_000).is_empty());
-    assert_eq!(st.take_idle_unwatched(67_000), vec![(distro.clone(), 4242)]);
-    assert!(st.take_idle_unwatched(70_000).is_empty(), "only once");
+    assert!(st.take_idle_unwatched(&[], 62_000).is_empty());
+    // Open in the sidebar's window, whatever tmux says (its view may still be connecting).
+    let shown = ["cc-t1".to_string()];
+    assert!(st.take_idle_unwatched(&shown, 67_000).is_empty());
+    assert_eq!(
+        st.take_idle_unwatched(&[], 67_000),
+        vec![(distro.clone(), 4242)]
+    );
+    assert!(st.take_idle_unwatched(&[], 70_000).is_empty(), "only once");
     // Its SessionEnd reads as idle, not "tab closed".
     st.apply(
         &fx_with(
@@ -1507,12 +1513,12 @@ fn closing_the_view_of_an_unprompted_session_ends_it_at_once() {
     let d = st.get("n").unwrap().distro.clone();
     // Not yet attached right after launch: the grace still applies.
     st.set_attached(&d, &attached(false), 1_500);
-    assert!(st.take_idle_unwatched(2_000).is_empty());
+    assert!(st.take_idle_unwatched(&[], 2_000).is_empty());
     st.set_attached(&d, &attached(true), 2_500);
     // The user closes its view: ended on the next check, no grace.
     st.view_closed("cc-t1");
     st.set_attached(&d, &attached(false), 3_000);
-    assert_eq!(st.take_idle_unwatched(3_000).len(), 1);
+    assert_eq!(st.take_idle_unwatched(&[], 3_000).len(), 1);
     // Its SessionEnd removes the card.
     st.apply(
         &fx_with(
@@ -1533,7 +1539,7 @@ fn closing_the_view_of_an_unprompted_session_ends_it_at_once() {
     st.apply(&fx_with("Stop", serde_json::json!({"session_id": "a"})), 2);
     st.view_closed("cc-t1");
     st.set_attached(&d, &attached(false), 10_000);
-    assert!(st.take_idle_unwatched(10_000).is_empty());
+    assert!(st.take_idle_unwatched(&[], 10_000).is_empty());
 }
 
 #[test]
@@ -1548,7 +1554,7 @@ fn sessions_with_something_to_do_stay() {
     );
     let d = st.get("w").unwrap().distro.clone();
     st.set_attached(&d, &attached, 2);
-    assert!(st.take_idle_unwatched(100_000).is_empty());
+    assert!(st.take_idle_unwatched(&[], 100_000).is_empty());
     // A background command (e.g. a dev server) still running.
     let mut st = Store::default();
     tmux_session(&mut st, "b", 0);
@@ -1560,7 +1566,7 @@ fn sessions_with_something_to_do_stay() {
         1,
     );
     st.set_attached(&d, &attached, 2);
-    assert!(st.take_idle_unwatched(100_000).is_empty());
+    assert!(st.take_idle_unwatched(&[], 100_000).is_empty());
 }
 
 #[test]
@@ -1580,7 +1586,7 @@ fn ready_timer_survives_idle_end_and_resume() {
     // Nothing shows it: ended for sitting idle. The timer still counts from the Stop.
     let d = st.get("a").unwrap().distro.clone();
     st.set_attached(&d, &attached, 3_000);
-    assert_eq!(st.take_idle_unwatched(10_000).len(), 1);
+    assert_eq!(st.take_idle_unwatched(&[], 10_000).len(), 1);
     st.apply(
         &fx_with("SessionEnd", serde_json::json!({"session_id": "a"})),
         11_000,

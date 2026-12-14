@@ -806,10 +806,12 @@ impl Store {
 
     /// Sessions to end for sitting idle with nothing showing them (see
     /// `Session::idle_unwatched`): (distro, pid). Marks them so their close reads "idle".
-    pub fn take_idle_unwatched(&mut self, now: Ms) -> Vec<(Option<String>, u32)> {
+    /// `shown`: tmux sessions open in the sidebar's window, never ended.
+    pub fn take_idle_unwatched(&mut self, shown: &[String], now: Ms) -> Vec<(Option<String>, u32)> {
         let mut out = Vec::new();
         for s in self.sessions.values_mut() {
-            if !s.ending_idle && s.idle_unwatched(now) {
+            let on_screen = s.tmux.as_ref().is_some_and(|t| shown.contains(t));
+            if !s.ending_idle && !on_screen && s.idle_unwatched(now) {
                 s.ending_idle = true;
                 out.push((s.distro.clone(), s.pid.unwrap_or(0)));
             }

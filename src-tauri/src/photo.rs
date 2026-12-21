@@ -28,12 +28,21 @@ const MAX_FILE: usize = 25 << 20;
 const PAGE: &str = include_str!("photo_page.html");
 /// Ids of photos a request took, one per line, in the photos folder.
 const DELIVERED: &str = "delivered";
+/// The longest caption and note kept, in characters.
+const MAX_CAPTION: usize = 500;
+const MAX_NOTE: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Photo {
     pub id: String,
     pub at: Ms,
     pub ext: String,
+    /// What the user said this photo shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// The user's note for the whole send, on each photo of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// A waiting request took it: `--latest` skips it.
     #[serde(skip)]
     pub delivered: bool,
@@ -43,6 +52,62 @@ impl Photo {
     pub fn file_name(&self) -> String {
         format!("{}.{}", self.id, self.ext)
     }
+
+    /// The file beside the photo that keeps its caption and note.
+    pub fn meta_name(&self) -> String {
+        format!("{}.json", self.id)
+    }
+
+    /// The caption and note as JSON, or None when there are neither.
+    pub fn meta_json(&self) -> Option<String> {
+        (self.caption.is_some() || self.note.is_some()).then(|| {
+            serde_json::to_string(&Meta {
+                caption: self.caption.clone(),
+                note: self.note.clone(),
+            })
+            .unwrap_or_default()
+        })
+    }
+
+    /// Take the caption and note from the file beside the photo.
+    pub fn read_meta(&mut self, json: &str) {
+        if let Ok(m) = serde_json::from_str::<Meta>(json) {
+            self.caption = m.caption.and_then(|c| clean_text(&c, MAX_CAPTION));
+            self.note = m.note.and_then(|n| clean_text(&n, MAX_NOTE));
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+/// Text the user typed, made safe to print: line ends made `\n`, other control characters
+/// dropped, at most one blank line in a row, trimmed and cut to `max` characters. None if empty.
+pub fn clean_text(s: &str, max: usize) -> Option<String> {
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::new();
+    let mut newlines = 0;
+    for c in s.trim().chars() {
+        if c == '\n' {
+            newlines += 1;
+            if newlines > 2 {
+                continue;
+            }
+        } else if c.is_control() {
+            continue;
+        } else {
+            newlines = 0;
+        }
+        out.push(c);
+    }
+    let out: String = out.chars().take(max).collect();
+    let out = out.trim_end().to_string();
+    (!out.is_empty()).then_some(out)
 }
 
 /// What a waiting session asked for, shown on its card.
@@ -277,6 +342,8 @@ pub fn parse_file(name: &str, at: Ms) -> Option<Photo> {
         id: id.to_string(),
         at,
         ext: ext.to_string(),
+        caption: None,
+        note: None,
         delivered: false,
     })
 }
@@ -329,7 +396,10 @@ impl Photos {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_millis() as Ms)
                     .unwrap_or(0);
-                if let Some(p) = parse_file(&e.file_name().to_string_lossy(), at) {
+                if let Some(mut p) = parse_file(&e.file_name().to_string_lossy(), at) {
+                    if let Ok(json) = std::fs::read_to_string(d.join(p.meta_name())) {
+                        p.read_meta(&json);
+                    }
                     inbox.photos.push(p);
                 }
             }
@@ -365,6 +435,10 @@ impl Photos {
 
     fn path(&self, p: &Photo) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join(p.file_name()))
+    }
+
+    fn meta_path(&self, p: &Photo) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(p.meta_name()))
     }
 
     /// Rewrite the `delivered` file from the inbox, so it survives a restart.
@@ -637,7 +711,10 @@ async fn upload(
         return (StatusCode::INTERNAL_SERVER_ERROR, "no data folder").into_response();
     };
     let mut request: Option<String> = None;
+    let mut note: Option<String> = None;
     let mut files: Vec<(Vec<u8>, &'static str)> = Vec::new();
+    // One per photo, in the same order (empty when it has none).
+    let mut captions: Vec<Option<String>> = Vec::new();
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
@@ -653,6 +730,8 @@ async fn upload(
                 let r = String::from_utf8_lossy(&bytes).trim().to_string();
                 request = valid_id(&r).then_some(r);
             }
+            "note" => note = clean_text(&String::from_utf8_lossy(&bytes), MAX_NOTE),
+            "caption" => captions.push(clean_text(&String::from_utf8_lossy(&bytes), MAX_CAPTION)),
             "photo" => {
                 if bytes.len() > MAX_FILE {
                     return (StatusCode::PAYLOAD_TOO_LARGE, "a photo is over 25 MB")
@@ -676,6 +755,7 @@ async fn upload(
     let _ = tokio::fs::create_dir_all(&dir).await;
     let mut photos = Vec::new();
     let bytes: usize = files.iter().map(|(b, _)| b.len()).sum();
+    let mut captions = captions.into_iter();
     for (bytes, ext) in files {
         let now = now_ms();
         let id = ctx.photos.inbox.lock().unwrap().next_id(now);
@@ -683,8 +763,17 @@ async fn upload(
             id,
             at: now,
             ext: ext.to_string(),
+            caption: captions.next().flatten(),
+            note: note.clone(),
             delivered: false,
         };
+        // The text first: a photo without it would go out with its caption missing.
+        if let Some(json) = p.meta_json()
+            && let Err(e) = tokio::fs::write(dir.join(p.meta_name()), json).await
+        {
+            log::warn!("photo: can't save {}: {e}", p.meta_name());
+            return (StatusCode::INTERNAL_SERVER_ERROR, "couldn't save the photo").into_response();
+        }
         if let Err(e) = tokio::fs::write(dir.join(p.file_name()), &bytes).await {
             log::warn!("photo: can't save {}: {e}", p.file_name());
             return (StatusCode::INTERNAL_SERVER_ERROR, "couldn't save the photo").into_response();
@@ -692,6 +781,7 @@ async fn upload(
         photos.push(p);
     }
     let n = photos.len();
+    let captioned = photos.iter().filter(|p| p.caption.is_some()).count();
     let (delivered, sid) = ctx
         .photos
         .inbox
@@ -706,6 +796,9 @@ async fn upload(
             "n": n,
             "delivered": delivered,
             "bytes": bytes,
+            // Whether the user wrote anything, never what.
+            "captions": captioned,
+            "note": note.is_some(),
             "sid": sid,
             "proj": project_of(&ctx, sid.as_deref()),
         }),
@@ -799,7 +892,10 @@ pub async fn run(ctx: Ctx) {
             log_ended(&ctx, e);
         }
         for p in old {
-            if let Some(path) = ctx.photos.path(&p) {
+            for path in [ctx.photos.path(&p), ctx.photos.meta_path(&p)]
+                .into_iter()
+                .flatten()
+            {
                 let _ = std::fs::remove_file(path);
             }
         }
@@ -819,6 +915,8 @@ mod tests {
             id: id.into(),
             at,
             ext: "jpg".into(),
+            caption: None,
+            note: None,
             delivered: false,
         }
     }
@@ -975,10 +1073,62 @@ mod tests {
                 id: "p12-1".into(),
                 at: 5,
                 ext: "png".into(),
+                caption: None,
+                note: None,
                 delivered: false,
             })
         );
         assert_eq!(parse_file("notes.txt", 5), None);
+        assert_eq!(parse_file("p12-1.json", 5), None);
         assert_eq!(parse_file("..\\x.jpg", 5), None);
+    }
+
+    #[test]
+    fn user_text_is_cleaned() {
+        assert_eq!(clean_text("  \n ", 10), None);
+        assert_eq!(
+            clean_text(" the old router ", 50).as_deref(),
+            Some("the old router")
+        );
+        assert_eq!(
+            clean_text("a\r\nb\rc\n\n\n\n\nd\x07\x1b[31m", 50).as_deref(),
+            Some("a\nb\nc\n\nd[31m")
+        );
+        assert_eq!(clean_text("abcdef  gh", 7).as_deref(), Some("abcdef"));
+        assert_eq!(clean_text("ééé", 2).as_deref(), Some("éé"));
+    }
+
+    #[test]
+    fn captions_and_notes_round_trip_beside_the_photo() {
+        let mut p = photo("p1-1", 1);
+        assert_eq!(p.meta_json(), None);
+        p.caption = Some("the old router".into());
+        p.note = Some("compare the lights".into());
+        let json = p.meta_json().unwrap();
+        let mut back = photo("p1-1", 1);
+        back.read_meta(&json);
+        assert_eq!(back, p);
+        assert_eq!(back.meta_name(), "p1-1.json");
+        // Only what's there is sent to cc-photo.
+        let only_note = Photo {
+            caption: None,
+            ..p.clone()
+        };
+        let v = serde_json::to_value(&only_note).unwrap();
+        assert_eq!(v.get("caption"), None);
+        assert_eq!(v["note"], "compare the lights");
+        // A broken file leaves the photo without text.
+        let mut bad = photo("x", 1);
+        bad.read_meta("{not json");
+        assert_eq!(bad, photo("x", 1));
+    }
+
+    #[test]
+    fn latest_keeps_captions() {
+        let mut ib = Inbox::default();
+        let mut a = photo("a", 1);
+        a.caption = Some("front".into());
+        ib.add(vec![a.clone()], None);
+        assert_eq!(ib.latest(1)[0].caption.as_deref(), Some("front"));
     }
 }

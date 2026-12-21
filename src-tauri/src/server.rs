@@ -88,8 +88,9 @@ on its first call. Not for servers or one-off commands.";
 const PHOTO_CONTEXT: &str = "When you need a photo from the user (something physical, another \
 screen, a paper document), run `cc-photo --for 'what to photograph'` as a background command and \
 tell them to send it from the cc-sidebar photo page on their phone (the 📷 line on this session's \
-card has a QR code to open it). When it exits it prints the saved file paths, one per line: read \
-them. `cc-photo --latest` fetches the newest photo they already sent.";
+card has a QR code to open it). When it exits it prints the saved file paths, one per line, \
+with any note the user wrote before them and any caption after its photo's path: read them all, \
+and follow the note and captions. `cc-photo --latest` fetches the newest photo they already sent.";
 
 pub fn now_ms() -> Ms {
     SystemTime::now()

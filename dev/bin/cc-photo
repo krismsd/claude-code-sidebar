@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # cc-photo: get a photo from the user's phone into this session (cc-sidebar SPEC §3.22).
 # Waits until the user sends one from the cc-sidebar photo page, saves it and prints its path
-# (one line per photo). Meant to run as a background command: Claude reads the paths it prints.
+# (one line per photo), with the user's note for the send before them and each photo's caption
+# after its path. Meant to run as a background command: Claude reads what it prints.
 #
 #   cc-photo [--for 'what to photograph'] [--timeout 15m] [--out DIR]
 #   cc-photo --latest [N]      the newest N photos already sent that no request took (default 1)
@@ -10,7 +11,7 @@
 set -u
 port="${CC_SIDEBAR_PORT:-47821}"
 what= timeout=15m out="${TMPDIR:-/tmp}/cc-photos" latest=
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
   --for) what="${2:-}"; shift 2 ;;
@@ -51,26 +52,38 @@ api="http://$host:$port/photo"
 
 mkdir -p "$out" || exit 1
 
-# Save each photo (a JSON list of {id, ext}, or {"photos": [...]}) and print its path.
+# Save each photo (a JSON list of {id, ext, caption?, note?}, or {"photos": [...]}) and print
+# its path. The user's note for a send comes before its photos ("Note: ..."), a photo's caption
+# on the line after its path ("Caption: ..."); continuation lines are indented, so only paths
+# start with "/".
 fetch() {
-  local ids
-  ids=$(printf '%s' "$1" | python3 -c '
+  local recs
+  recs=$(printf '%s' "$1" | python3 -c '
 import json, re, sys
 d = json.load(sys.stdin)
+# Fields split by \x1e, line ends in text carried as \x1f (read would merge empty tab fields).
+flat = lambda t: re.sub(r"[\x1e\x1f\t]", " ", t).replace("\n", "\x1f")
 for p in d["photos"] if isinstance(d, dict) else d:
     f = p["id"] + "." + p["ext"]
     if re.fullmatch(r"[A-Za-z0-9-]+\.[a-z]+", f):
-        print(f)' 2>/dev/null)
-  [ -n "$ids" ] || return 1
-  local f ok=1
-  for f in $ids; do
+        print("\x1e".join(["F", f, flat(p.get("note") or ""), flat(p.get("caption") or "")]))
+' 2>/dev/null)
+  [ -n "$recs" ] || return 1
+  local kind f note caption said= ok=1 nl=$'\n  '
+  while IFS=$'\x1e' read -r kind f note caption; do
+    [ "$kind" = F ] || continue
     if curl -s --fail --max-time 60 -o "$out/$f" "$api/file/$f"; then
+      if [ -n "$note" ] && [ "$note" != "$said" ]; then
+        echo "Note: ${note//$'\x1f'/$nl}"
+        said="$note"
+      fi
       echo "$out/$f"
+      [ -n "$caption" ] && echo "Caption: ${caption//$'\x1f'/$nl}"
       ok=0
     else
       echo "cc-photo: couldn't download $f" >&2
     fi
-  done
+  done <<<"$recs"
   return $ok
 }
 

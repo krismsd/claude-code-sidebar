@@ -32,14 +32,23 @@
   button.send { width:100%; margin-top:14px; background:var(--accent); border-color:var(--accent);
     color:#fff; }
   button:disabled { opacity:.45; }
-  .thumbs { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-top:12px; }
-  .thumbs div { position:relative; aspect-ratio:1; border-radius:8px; overflow:hidden;
+  .thumbs, .preps { display:flex; flex-direction:column; gap:8px; margin-top:12px; }
+  .preps:empty, .thumbs:empty { display:none; }
+  .tile { display:grid; grid-template-columns:84px 1fr; gap:10px; align-items:start; }
+  .shot { position:relative; width:84px; height:84px; border-radius:8px; overflow:hidden;
     background:var(--card); }
-  .thumbs .prep { display:flex; align-items:center; justify-content:center; color:var(--muted);
-    font-size:14px; border:1px dashed var(--line); }
-  .thumbs img { width:100%; height:100%; object-fit:cover; display:block; }
-  .thumbs button { position:absolute; top:4px; right:4px; min-height:0; width:26px; height:26px;
+  .shot.prep { display:flex; align-items:center; justify-content:center; color:var(--muted);
+    font-size:12px; border:1px dashed var(--line); }
+  .shot img { width:100%; height:100%; object-fit:cover; display:block; }
+  .shot button { position:absolute; top:4px; right:4px; min-height:0; width:26px; height:26px;
     border-radius:13px; padding:0; background:rgba(0,0,0,.6); color:#fff; border:0; font-size:15px; }
+  /* 16px text: smaller makes iOS zoom in on focus. */
+  textarea { width:100%; font:inherit; font-size:16px; color:var(--fg); background:var(--card);
+    border:1px solid var(--line); border-radius:8px; padding:8px 10px; resize:vertical; }
+  .tile textarea { height:84px; }
+  textarea:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  .note { margin-top:14px; }
+  .note label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
   .status { margin-top:14px; min-height:1.4em; }
   .status.ok { color:var(--ok); } .status.err { color:var(--err); }
 </style>
@@ -56,6 +65,12 @@
   <label class="pick">🖼️ Choose<input id="library" type="file" accept="image/*" multiple></label>
 </div>
 <div class="thumbs" id="thumbs"></div>
+<div class="preps" id="preps"></div>
+<div class="note" id="noteBox" hidden>
+  <label for="note">Note for Claude <span class="muted">(optional)</span></label>
+  <textarea id="note" rows="3" maxlength="2000"
+    placeholder="Anything Claude should know about these photos"></textarea>
+</div>
 <button class="send" id="send" disabled>Send</button>
 <div class="status" id="status"></div>
 
@@ -63,7 +78,7 @@
 "use strict";
 const base = location.pathname.replace(/\/$/, "");
 const MAX_EDGE = 2400;
-let files = [];          // {blob, url}
+let files = [];          // {blob, url, caption, el}
 let pending = 0;         // photos still being scaled; Send waits for them
 let sending = false;
 let requests = [];
@@ -140,7 +155,7 @@ async function addFiles(list) {
   for (const f of list) {
     try {
       const blob = await shrink(f);
-      files.push({ blob, url: URL.createObjectURL(blob) });
+      files.push({ blob, url: URL.createObjectURL(blob), caption: "" });
     } finally {
       pending--;
       renderThumbs();
@@ -148,20 +163,43 @@ async function addFiles(list) {
   }
 }
 
+// A photo's row: thumbnail and caption box. Made once and kept, so a caption being typed keeps
+// its focus and keyboard while other photos finish preparing.
+function tile(f) {
+  const row = document.createElement("div"); row.className = "tile";
+  const shot = document.createElement("div"); shot.className = "shot";
+  const img = document.createElement("img"); img.src = f.url; img.alt = "";
+  const x = document.createElement("button"); x.textContent = "×"; x.title = "Remove";
+  x.onclick = () => {
+    if (sending) return;
+    URL.revokeObjectURL(f.url);
+    files = files.filter((g) => g !== f);
+    renderThumbs();
+  };
+  const cap = document.createElement("textarea");
+  cap.placeholder = "What's this? (optional)"; cap.maxLength = 500; cap.value = f.caption;
+  cap.oninput = () => { f.caption = cap.value; };
+  shot.append(img, x); row.append(shot, cap);
+  return row;
+}
+
 function renderThumbs() {
   const box = $("thumbs");
-  box.textContent = "";
-  files.forEach((f, i) => {
-    const d = document.createElement("div");
-    const img = document.createElement("img"); img.src = f.url;
-    const x = document.createElement("button"); x.textContent = "×"; x.title = "Remove";
-    x.onclick = () => { URL.revokeObjectURL(f.url); files.splice(i, 1); renderThumbs(); };
-    d.append(img, x); box.append(d);
-  });
-  for (let i = 0; i < pending; i++) {
-    const d = document.createElement("div"); d.className = "prep"; d.textContent = "Preparing…";
-    box.append(d);
+  for (const el of [...box.children]) {
+    if (!files.some((f) => f.el === el)) el.remove();
   }
+  for (const f of files) {
+    if (!f.el) f.el = tile(f);
+    if (f.el.parentNode !== box) box.append(f.el);
+  }
+  const preps = $("preps");
+  while (preps.children.length > pending) preps.lastChild.remove();
+  while (preps.children.length < pending) {
+    const row = document.createElement("div"); row.className = "tile";
+    const d = document.createElement("div"); d.className = "shot prep"; d.textContent = "Preparing…";
+    row.append(d); preps.append(row);
+  }
+  $("noteBox").hidden = !files.length && !pending;
   const send = $("send");
   send.disabled = sending || pending > 0 || !files.length;
   send.textContent = sending ? "Sending…"
@@ -181,8 +219,14 @@ $("send").onclick = async () => {
   if (sending || pending || !files.length) return;
   const form = new FormData();
   if (chosen) form.append("request", chosen);
+  const note = $("note").value;
+  if (note.trim()) form.append("note", note);
   const batch = files.slice();
-  batch.forEach((f, i) => form.append("photo", f.blob, "photo" + i + ".jpg"));
+  // Each photo's caption follows it, empty when it has none: the server pairs them in order.
+  batch.forEach((f, i) => {
+    form.append("photo", f.blob, "photo" + i + ".jpg");
+    form.append("caption", f.caption);
+  });
   sending = true;
   renderThumbs();
   status("");
@@ -197,6 +241,8 @@ $("send").onclick = async () => {
     // Photos added while this was uploading stay for the next send.
     batch.forEach((f) => URL.revokeObjectURL(f.url));
     files = files.filter((f) => !batch.includes(f));
+    // Kept if it was changed during the upload: it's for the next send.
+    if ($("note").value === note) $("note").value = "";
     sending = false;
     renderThumbs();
     chosen = null;

@@ -83,6 +83,7 @@ let pending = 0;         // photos still being scaled; Send waits for them
 let sending = false;
 let requests = [];
 let chosen = null;       // request id, or "" for the inbox
+let shown = false;       // the list shows the last answer (not "Loading…" or an error)
 const $ = (id) => document.getElementById(id);
 
 function since(ms) {
@@ -121,14 +122,19 @@ async function refresh() {
     const r = await fetch(base + "/waiting", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     const next = await r.json();
-    if (JSON.stringify(next.map((x) => x.request)) !== JSON.stringify(requests.map((x) => x.request))) {
+    // Draw the first answer even when it's empty, and again after an error.
+    if (!shown || JSON.stringify(next.map((x) => x.request)) !== JSON.stringify(requests.map((x) => x.request))) {
       // A session that starts waiting while nothing was chosen becomes the target.
       if (chosen === "" && next.length && !requests.length) chosen = null;
       requests = next;
       renderTargets();
+      shown = true;
     }
   } catch (e) {
-    if (!requests.length) $("targets").innerHTML = '<div class="muted">Can\'t reach cc-sidebar.</div>';
+    if (!requests.length) {
+      $("targets").innerHTML = '<div class="muted">Can\'t reach cc-sidebar.</div>';
+      shown = false;
+    }
   }
 }
 

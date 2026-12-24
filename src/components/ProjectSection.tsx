@@ -141,9 +141,6 @@ export function ProjectSection({
         )}
         {root && (
           <>
-            <button className="icon" title="New session here" onClick={() => onNewSession(root)}>
-              +
-            </button>
             <button
               className="icon"
               title="Project actions"
@@ -286,8 +283,16 @@ export function ProjectSection({
             <SessionCard session={s} {...handlers} focused={focusedId === s.session_id} />
           </div>
         ))}
-        {visible.length === 0 && (
-          <div className="muted small empty-project">No sessions. + starts one.</div>
+        {root && (
+          // At the end of the list, where the new card will appear (2026-12-24; was a + in the
+          // header).
+          <button
+            className="new-session-bar"
+            title={`New session in ${root}`}
+            onClick={() => onNewSession(root)}
+          >
+            + New session
+          </button>
         )}
       </div>
     </section>

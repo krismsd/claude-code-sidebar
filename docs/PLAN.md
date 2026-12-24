@@ -359,6 +359,13 @@ Barely used (four items in two weeks), and the user-level MCP server loaded into
 
 - [x] Status band starts with `>_` while the session's process is alive (not dormant or closed); whether a view is open is deliberately not shown. An amber ↑ joins it when the process runs an older Claude Code than `claude` now starts (SPEC §3.3, §3.17). Versions come from the 30 s liveness call (`/proc/<pid>/exe`, `~/.local/bin/claude`), so no extra WSL calls and no hook change. No "restart on latest" action (the user's call).
 
+## New session bar (2026-12-24)
+
+The user felt a bar at the bottom of each project would be a more natural place to start a session than the header's +. Decided: replace the header + with a slim "+ New session" bar at the end of the project's cards (SPEC §3.12). No hover-only reveal (it shifts the layout or hides the button).
+
+- [x] Built and installed; seen on screen (2026-12-24): a bar ends each project, and headers show only "N closed" and ⋯.
+- [x] Hover look and a click starting a session: confirmed by the user (2026-12-24).
+
 ## M36: Standup update (2026-12-04)
 
 The user asked for a recap of a day across all sessions. On reflection, they want it per project, as their morning standup update (SPEC §3.20).

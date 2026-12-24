@@ -1319,8 +1319,25 @@ button {
   padding-left: 8px;
 }
 
-.empty-project {
-  padding: 2px 4px;
+/* "+ New session" at the end of each project: quiet until hovered. */
+.new-session-bar {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.new-session-bar:hover,
+.new-session-bar:focus-visible {
+  border-style: solid;
+  border-color: var(--project);
+  background: color-mix(in srgb, var(--project) 12%, var(--card));
+  color: var(--fg);
 }
 
 .card.is-closed {
